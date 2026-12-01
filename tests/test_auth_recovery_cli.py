@@ -43,6 +43,7 @@ class ExternalServices:
         self.reject_user = False
         self.alert_timeout = False
         self.alert_attempts = 0
+        self.granted_scope = DEFAULT_X_SCOPE
         self.token_path.parent.mkdir(parents=True, exist_ok=True)
         self.token_path.write_text(
             json.dumps(
@@ -72,11 +73,11 @@ class ExternalServices:
                     status = HTTP_BAD_REQUEST
                     payload = {"error": "invalid_request", "error_description": OLD_REFRESH}
                 else:
-                    payload = self._credentials()
+                    payload = self._credentials(self.granted_scope)
             else:
                 assert fields["code"] == [LOGIN_CODE]
                 assert fields["code_verifier"] == [PKCE_VERIFIER]
-                payload = self._credentials()
+                payload = self._credentials(self.granted_scope)
         elif path == "/2/users/me":
             status = HTTP_UNAUTHORIZED if self.reject_user else HTTP_OK
             payload = (
@@ -116,13 +117,13 @@ class ExternalServices:
         return response
 
     @staticmethod
-    def _credentials() -> dict[str, Any]:
+    def _credentials(scope: str) -> dict[str, Any]:
         return {
             "access_token": NEW_ACCESS,
             "refresh_token": NEW_REFRESH,
             "token_type": "bearer",
             "expires_in": 7200,
-            "scope": DEFAULT_X_SCOPE,
+            "scope": scope,
         }
 
     def log_events(self) -> list[dict[str, Any]]:
@@ -184,6 +185,20 @@ def test_refresh_persists_replacement_and_logs_without_credentials(
     logs = services.settings.log_path.read_text() + output.out + output.err
     for credential in (OLD_ACCESS, OLD_REFRESH, NEW_ACCESS, NEW_REFRESH, CLIENT_SECRET):
         assert credential not in logs
+
+
+def test_refresh_keeps_a_token_granted_with_more_scopes_than_configured(
+    services: ExternalServices,
+) -> None:
+    services.granted_scope = f"{DEFAULT_X_SCOPE} bookmark.write"
+    token = services.saved_token()
+    services.token_path.write_text(
+        json.dumps({**token, "scope": services.granted_scope}), encoding="utf-8"
+    )
+    assert main(["sync", "--max-pages", "1"]) == 0
+    saved = services.saved_token()
+    assert saved["refresh_token"] == NEW_REFRESH
+    assert set(saved["scope"]) == set(services.granted_scope.split())
 
 
 def test_login_callback_cannot_overwrite_credentials_during_sync(

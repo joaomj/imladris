@@ -79,12 +79,16 @@ def build_client(
     """Build an official XDK client for user-context reads."""
     if not settings.x_client_id:
         raise AuthError("XDIGEST_X_CLIENT_ID is required")
+    # A refresh returns the scopes granted at authorization, which can differ from
+    # x_scope. OAuthLib rejects a reply whose scopes differ from the client's, after
+    # X has already spent the refresh token, so the client must expect the granted ones.
+    scope = (token or {}).get("scope") or settings.x_scope
     client = Client(
         client_id=settings.x_client_id,
         client_secret=settings.x_client_secret,
         redirect_uri=settings.x_redirect_uri,
         token=token,
-        scope=settings.x_scope.split(),
+        scope=scope.split() if isinstance(scope, str) else scope,
     )
     if token and client.is_token_expired():
         log = log or JsonlLogger(
