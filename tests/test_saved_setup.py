@@ -1,5 +1,6 @@
 """Startup failures must not consume saved-item retry attempts."""
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -40,3 +41,23 @@ def test_user_install_is_found_without_user_path(tmp_path: Path, monkeypatch) ->
     assert saved_fetch.resolve_donsetch_bin("donsetch") == str(binary)
     with pytest.raises(saved_fetch.SavedFetchError):
         saved_fetch.resolve_donsetch_bin("misspelled-extractor")
+
+
+def test_donsetch_renders_pages_with_brave(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    binary = tmp_path / "donsetch"
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o755)
+    brave = tmp_path / "Brave Browser"
+    brave.write_text("")
+    monkeypatch.setattr(saved_fetch, "BRAVE_BINARY", brave)
+    monkeypatch.delenv("DONGHOST_CHROME", raising=False)
+    seen: dict[str, str] = {}
+
+    def runner(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen.update(kwargs["env"])  # type: ignore[arg-type]
+        return subprocess.CompletedProcess(args, 0, stdout='{"ok": true, "content": "x"}')
+
+    config = saved_fetch.DonsetchConfig(str(binary), 100, 1000, 5)
+    saved_fetch.run_donsetch("https://example.org/a", config, runner)
+
+    assert seen["DONGHOST_CHROME"] == str(brave)

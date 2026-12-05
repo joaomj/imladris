@@ -33,6 +33,8 @@ if TYPE_CHECKING:
     from .config import Settings
 
 MAX_REDIRECTS = 5
+# Donsetch drives Chrome for script-rendered pages and does not find Brave by itself.
+BRAVE_BINARY = Path("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser")
 PROBE_CHUNK_BYTES = 65536
 
 FetchKind = Literal["pdf", "page", "api_record", "failure", "skipped"]
@@ -240,6 +242,8 @@ def run_donsetch(
     env = dict(os.environ)
     env["DONSETCH_MCP__URL_HANDLES"] = "false"
     env["DONSETCH_BYPASS__ENABLED"] = "false"
+    if "DONGHOST_CHROME" not in env and BRAVE_BINARY.is_file():
+        env["DONGHOST_CHROME"] = str(BRAVE_BINARY)
     call = runner or subprocess.run
     try:
         completed = call(
