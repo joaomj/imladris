@@ -620,6 +620,7 @@ class Pipeline:
         """Fetch bookmark pages and archive new posts."""
         request = sync_run.request
         counts = sync_run.counts
+        started_at_newest = cursor is None
         while request.max_pages is None or counts["bookmark_pages"] < request.max_pages:
             payload = sync_run.api.bookmark_page(sync_run.user_id, cursor)
             counts["bookmark_pages"] += 1
@@ -637,7 +638,17 @@ class Pipeline:
                         page=counts["bookmark_pages"],
                         archived_posts=len(post_ids),
                     )
-                    break
+                    # The rest of the list is archived, so the resume cursor is spent.
+                    # A walk that resumed mid-list has not yet seen bookmarks added
+                    # since it was interrupted: restart once from the newest page.
+                    self.database.set_checkpoint(
+                        f"bookmarks:{sync_run.user_id}", {"next_token": None}
+                    )
+                    if started_at_newest:
+                        break
+                    started_at_newest = True
+                    cursor = None
+                    continue
                 counts["posts"] += self._archive_bookmark_page(sync_run, cursor, payload)
             cursor = _next_token(payload)
             if not cursor:

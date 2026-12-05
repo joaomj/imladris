@@ -125,6 +125,24 @@ class GrowingApi(IncrementalApi):
         return {"data": [{"id": "302", "author_id": "601", "text": "Older post"}], "meta": {}}
 
 
+class CursorApi(FolderContentApi):
+    """Fake X service that serves bookmark pages by pagination cursor."""
+
+    def __init__(self) -> None:
+        self.pages: dict[str | None, dict[str, object]] = {
+            None: {
+                "data": [{"id": "301", "author_id": "601", "text": "Newest post"}],
+                "meta": {"next_token": "t1"},
+            },
+            "t1": {"data": [{"id": "302", "author_id": "601", "text": "Older post"}]},
+        }
+
+    def bookmark_page(
+        self, _user_id: str, cursor: str | None, _max_results: int | None = None
+    ) -> dict[str, object]:
+        return self.pages[cursor]
+
+
 def _payload() -> dict[str, object]:
     return {
         "data": [
@@ -358,6 +376,25 @@ def test_incremental_sync_stops_after_archived_pages(tmp_path: Path) -> None:
     assert stopped == 1
     assert (tmp_path / "markdown" / "posts" / "301.md").exists()
     assert (tmp_path / "markdown" / "folders" / "agents" / "501.md").exists()
+
+
+def test_sync_finds_new_bookmarks_after_resuming_on_an_archived_page(tmp_path: Path) -> None:
+    settings = Settings(vault_path=tmp_path)
+    api = CursorApi()
+    Pipeline(settings, api=api).sync()
+    # An earlier interrupted walk left a resume cursor pointing at an archived page.
+    Database(settings.database_path).set_checkpoint("bookmarks:owner", {"next_token": "t1"})
+    api.pages[None] = {
+        "data": [
+            {"id": "999", "author_id": "601", "text": "Brand new post"},
+            {"id": "301", "author_id": "601", "text": "Newest post"},
+        ],
+        "meta": {"next_token": "t1"},
+    }
+
+    Pipeline(settings, api=api).sync()
+
+    assert GoldStore(Database(settings.database_path)).show("999")["text"] == "Brand new post"
 
 
 def test_markdown_follows_folder_organization(tmp_path: Path) -> None:
