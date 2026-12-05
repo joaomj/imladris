@@ -104,7 +104,9 @@ Imladris uses a local, three-layer data flow:
 6. Call the authenticated-user endpoint.
 7. Load the bookmark cursor from `checkpoints`.
 8. Fetch one bookmark page at a time until the checkpoint ends or a complete
-   page contains only already-known posts (incremental stop).
+   page contains only already-known posts (incremental stop). The stop clears
+   the cursor; a run that resumed mid-list then restarts once from the newest
+   page.
 9. Write each page to Bronze.
 10. Normalize each page into Silver.
 11. Store the next bookmark cursor after each successful page.
@@ -252,6 +254,11 @@ remain in snapshots but are excluded from webpage collection, including
 redirects. Existing archived content is preserved.
 
 Ordinary webpages use the saved URL and normal redirects through Donsetch.
+The HTTP probe sends a full browser user agent, because some publishers reject
+the bare `Mozilla/5.0` token with 403. Donsetch renders script-heavy pages with
+Brave unless `DONGHOST_CHROME` names another Chromium binary. alphaXiv `/pdf/`
+links render from their `/abs/` page, because the PDF viewer reads as empty
+while the PDF loads; the item keeps the saved URL.
 The pipeline does not crawl sites or follow references. Exact PubMed URLs use
 NCBI EFetch for the same PMID. The raw XML is retained as base64, with readable
 metadata and any abstract. An abstract is not classified as a full paper.
@@ -398,7 +405,9 @@ first page every time.
 
 **Trade-off:** The checkpoint tracks the extractor cursor, not a complete
 transaction across all later folder and media work. A failure after a page is
-committed can leave later phases for a future run.
+committed can leave later phases for a future run. A resumed walk reads older
+pages first, so it must restart from the newest page when it stops early, or
+bookmarks added since the interruption are never read.
 
 ### 4.9 Keep the CLI as the first interface
 
@@ -961,7 +970,8 @@ interrupted write.
 
 The bookmark checkpoint key is `bookmarks:<user_id>`. Its JSON value contains
 the next pagination token. The pipeline updates it after Bronze and Silver
-processing for the page succeeds.
+processing for the page succeeds, and sets it to `null` at the last page or an
+incremental stop.
 
 The folder phase has no per-page pagination checkpoint. Folder post retrieval
 uses the current folder API response. A separate cadence checkpoint with key
@@ -1012,7 +1022,9 @@ probes or folder hydration are already known and do not break the stop rule,
 because the rule requires the whole page to be known.
 
 The check runs before the page is written to Bronze, so a fully known page is
-not stored again. The `stopped_early` run event records the stop.
+not stored again. The `stopped_early` run event records the stop. When the run
+started from a saved cursor, the stop restarts the loop once from the newest
+page, so a stale cursor cannot hide new bookmarks.
 
 Folder content hydration skips posts with `content_state='complete'`. The
 folder posts page is still fetched for membership observations. Posts with
@@ -1121,9 +1133,7 @@ unexpected. The run ID in SQLite matches the correlation ID in the log files.
 uv run x-digest sync
 ```
 
-The bookmark cursor resumes from the saved checkpoint. Do not delete the
-checkpoint unless you intentionally want to read from the beginning again.
-A failed run leaves its own log file under `data/logs/runs/`, which is never
+The bookmark cursor resumes from the saved checkpoint. A failed run leaves its own log file under `data/logs/runs/`, which is never
 rotated away.
 
 #### Rebuild derived records
@@ -1379,6 +1389,7 @@ The current tests cover:
 - Folder-level ignore configuration by name and ID.
 - Incremental sync stops after a fully archived page.
 - Incremental sync captures new posts before the archived page.
+- A sync that resumes on an archived page restarts from the newest page.
 - `--full` sync re-reads archived pages.
 - Log level filtering and correlation ID on every log line.
 - Aggregate log rotation with backups.
