@@ -35,6 +35,11 @@ if TYPE_CHECKING:
 MAX_REDIRECTS = 5
 # Donsetch drives Chrome for script-rendered pages and does not find Brave by itself.
 BRAVE_BINARY = Path("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser")
+# Some publishers reject the bare "Mozilla/5.0" token with 403 but serve a full browser string.
+USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+)
 PROBE_CHUNK_BYTES = 65536
 
 FetchKind = Literal["pdf", "page", "api_record", "failure", "skipped"]
@@ -167,7 +172,7 @@ def probe_http(
                     stream=True,
                     timeout=timeout_seconds,
                     allow_redirects=False,
-                    headers={"User-Agent": "Mozilla/5.0", "Accept": "*/*"},
+                    headers={"User-Agent": USER_AGENT, "Accept": "*/*"},
                 )
             except (SavedUrlError, requests.RequestException) as error:
                 raise SavedFetchError(f"http request failed: {error}", stage="http") from error
@@ -188,6 +193,18 @@ def probe_http(
         raise SavedFetchError("redirect limit exceeded", stage="http")
     finally:
         session.close()
+
+
+def rendered_page_url(url: str) -> str:
+    """Return the page Donsetch should render for a saved URL.
+
+    alphaXiv /pdf/ pages are a viewer that often reads as empty before the PDF
+    loads; the /abs/ page carries the same paper's summary and renders reliably.
+    """
+    parsed = urlparse(url)
+    if parsed.hostname in {"alphaxiv.org", "www.alphaxiv.org"} and parsed.path.startswith("/pdf/"):
+        return parsed._replace(path="/abs/" + parsed.path.removeprefix("/pdf/")).geturl()
+    return url
 
 
 def resolve_donsetch_bin(configured: str) -> str:
@@ -461,7 +478,7 @@ class SavedFetcher:
         if redirected_pmid is not None:
             return self._fetch_pubmed(url, redirected_pmid)
         try:
-            raw = self._donsetch_fn(url, self._donsetch_config())
+            raw = self._donsetch_fn(rendered_page_url(url), self._donsetch_config())
         except SavedFetchError as error:
             return failure_outcome(url, str(error), error.stage, error.raw)
         outcome = parse_donsetch_response(url, raw)

@@ -4,6 +4,7 @@ import hashlib
 from pathlib import Path
 
 import pytest
+import requests
 
 from x_digest import cli, saved_fetch, saved_pipeline
 from x_digest.brave import write_export
@@ -375,3 +376,60 @@ def test_invalid_extraction_is_not_archived_as_success(meta, content) -> None:
         "https://example.com/a", {"ok": True, "meta": meta, "content": content}
     )
     assert result.kind == "failure"
+
+
+def test_http_probe_downloads_from_publishers_that_reject_bare_user_agents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Response:
+        is_redirect = False
+        url = "https://example.edu/paper.pdf"
+
+        def __init__(self, status: int) -> None:
+            self.status = status
+            self.headers = {"Content-Type": "application/pdf"}
+
+        def raise_for_status(self) -> None:
+            if self.status >= 400:  # noqa: PLR2004
+                raise requests.HTTPError(f"{self.status} Client Error: Forbidden")
+
+        def iter_content(self, _chunk_size: int = 0, **_kwargs: int) -> list[bytes]:
+            return [b"%PDF-1.5"]
+
+        def close(self) -> None:
+            pass
+
+    class Publisher:
+        """Rejects the bare token the way some university servers do."""
+
+        def get(self, _url: str, **kwargs: dict) -> Response:
+            bare = kwargs["headers"]["User-Agent"] == "Mozilla/5.0"
+            return Response(403 if bare else 200)
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(saved_fetch, "assert_public_url", lambda _url: None)
+    _, content_type, body = saved_fetch.probe_http(
+        "https://example.edu/paper.pdf", 10, 10000, Publisher
+    )
+    assert (content_type, body) == ("application/pdf", b"%PDF-1.5")
+
+
+def test_alphaxiv_pdf_viewer_is_rendered_from_its_abstract_page(tmp_path: Path) -> None:
+    rendered: list[str] = []
+
+    def donsetch(url: str, _config: object) -> dict:
+        rendered.append(url)
+        return {"ok": True, "meta": {"content_ok": True, "url": url}, "content": "summary"}
+
+    fetcher = SavedFetcher(
+        _fetcher_settings(tmp_path),
+        probe_fn=lambda url, _timeout, _limit: (url, "text/html", b"<html>"),
+        donsetch_fn=donsetch,
+    )
+    outcome = fetcher.fetch("https://www.alphaxiv.org/pdf/2611.05306")
+
+    assert rendered == ["https://www.alphaxiv.org/abs/2611.05306"]
+    assert outcome.original_url == "https://www.alphaxiv.org/pdf/2611.05306"
+    assert outcome.content_text == "summary"
