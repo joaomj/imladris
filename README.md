@@ -115,5 +115,5 @@ uv run x-digest verify --full
 - [Operations](docs/operations.md): scheduling, notifications, backup, and restore.
 - [Technical reference](docs/tech-context.md): architecture, configuration,
   data model, development, and troubleshooting.
-- [Private data service](docs/private-service.md): the planned MCP service
+- [Second brain](docs/second-brain.md): the planned MCP service
   on the home server, its design decisions, and open questions.
