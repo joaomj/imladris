@@ -81,11 +81,19 @@ class Imladris:
         try:
             return anyio.run(run)
         except* ImladrisError as group:
-            raise group.exceptions[0] from None
+            raise _first(group) from None
         except* httpx2.HTTPError as group:
             raise ImladrisError(
-                f"could not reach Imladris at {self.url}: {group.exceptions[0]}"
+                f"could not reach Imladris at {self.url}: {_first(group)}"
             ) from None
+
+
+def _first(group: BaseExceptionGroup) -> BaseException:
+    """Return the first error in a group, looking inside the groups that task groups nest."""
+    error: BaseException = group
+    while isinstance(error, BaseExceptionGroup):
+        error = error.exceptions[0]
+    return error
 
 
 def _batches(items: list[dict[str, Any]]) -> Iterable[list[dict[str, Any]]]:

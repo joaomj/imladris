@@ -1,0 +1,12 @@
+[Unit]
+Description=Collect X bookmarks into Imladris
+After=imladris.service network-online.target
+
+[Service]
+Type=oneshot
+# X_CLIENT_ID, X_EXCLUDED_FOLDER, and IMLADRIS_URL, written by deploy/x-setup.
+EnvironmentFile=%h/.local/state/imladris-x/env
+LoadCredentialEncrypted=x-client-secret:%h/.local/share/imladris/x-client-secret.cred
+LoadCredentialEncrypted=imladris-token:%h/.local/share/imladris/x-imladris-token.cred
+ExecStart=%h/.local/share/imladris/src/.venv/bin/imladris-x collect
+TimeoutStartSec=30min

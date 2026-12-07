@@ -204,10 +204,11 @@ The collectors live in this repository, next to the server, so a change to
 the tools and the collectors that use them is tested together.
 
 - **X collector**, daily. It reads the newest bookmark pages until a page
-  holds only posts that Imladris already stores, then reads the bookmark
+  holds a post that Imladris already stores, then reads the bookmark
   folders, which become `labels`. It requests `conversation_id`, which
-  becomes `thread`. A run with nothing new makes 2 requests to X. Its local
-  state is the X OAuth token and a block list.
+  becomes `thread`. A run with nothing new makes 4 requests to X. Its local
+  state is the X OAuth token and a block list. It is `imladris-x`, installed
+  by `deploy/x-setup`.
 - **Brave extension**, daily. It sends every Reading List entry to `append`
   with its URL, its title as the text, and the time Brave saved it. It sends
   the whole list each time, so a day that fails is covered the next day. It
