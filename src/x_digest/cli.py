@@ -11,17 +11,16 @@ from typing import Any
 from pydantic import ValidationError
 from requests import RequestException
 
-from . import imladris_push
+from . import imladris_migrate
 from .auth import AuthError, TokenStore, authorization_url, exchange_callback
 from .brave import BraveExportError
 from .config import load_settings
-from .credentials import CredentialError
 from .db import Database
 from .digest import DigestBuilder, DigestStore
 from .digest_service import DigestContext, DigestOptions, DigestService
 from .gold import GoldStore
 from .health import HealthCheck, render_alert
-from .imladris_push import ImladrisError
+from .imladris_migrate import ImladrisError
 from .lock import LockAlreadyHeld, ProcessLock
 from .logging_setup import JsonlLogger
 from .markdown import MarkdownWriter
@@ -171,7 +170,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="override llm_model for this delivery",
     )
     commands.add_parser(
-        "imladris-push", help="send the archive to Imladris; sends only what it lacks"
+        "imladris-migrate",
+        help="send the archive to Imladris once; needs XDIGEST_IMLADRIS_TOKEN with write access",
     )
     health = commands.add_parser("health", help="report stalled runs and missed digests or backups")
     health.add_argument("--notify", action="store_true", help="send findings to Telegram")
@@ -249,17 +249,20 @@ def _handle_digest(args: argparse.Namespace, settings: Any, correlation_id: str)
     return 0 if result.get("status") in {"sent", "partial"} else 1
 
 
-def _handle_imladris_push(_args: argparse.Namespace, settings: Any, correlation_id: str) -> int:
+def _handle_imladris_migrate(_args: argparse.Namespace, settings: Any, correlation_id: str) -> int:
+    if not settings.imladris_token:
+        raise ValueError("XDIGEST_IMLADRIS_TOKEN must hold an Imladris token with write access")
     log = _logger_for(settings)
     database = Database(settings.database_path)
     report: dict[str, Any] = {}
-    for name, collect, token_item in (
-        ("x", imladris_push.collect_posts, settings.imladris_x_token_item),
-        ("saved", imladris_push.collect_saved, settings.imladris_brave_token_item),
+    for name, collect in (
+        ("x", imladris_migrate.collect_posts),
+        ("saved", imladris_migrate.collect_saved),
     ):
         collected = collect(database, settings.vault_path)
-        token = imladris_push.read_token(settings, token_item)
-        added, skipped = imladris_push.append(settings.imladris_url, token, collected.items)
+        added, skipped = imladris_migrate.append(
+            settings.imladris_url, settings.imladris_token, collected.items
+        )
         report[name] = {
             "sent": len(collected.items),
             "added": added,
@@ -268,7 +271,7 @@ def _handle_imladris_push(_args: argparse.Namespace, settings: Any, correlation_
         }
     log.emit(
         correlation_id,
-        "imladris_push_completed",
+        "imladris_migrate_completed",
         "info",
         **{
             name: {k: v for k, v in part.items() if k != "left_out"}
@@ -545,7 +548,7 @@ def main(argv: list[str] | None = None) -> int:
             "probe-bookmarks": _handle_live,
             "digest": _handle_digest,
             "health": _handle_health,
-            "imladris-push": _handle_imladris_push,
+            "imladris-migrate": _handle_imladris_migrate,
             "brave-sync": _handle_saved,
             "saved-search": _handle_saved,
             "saved-show": _handle_saved,
@@ -555,7 +558,6 @@ def main(argv: list[str] | None = None) -> int:
     except (
         AuthError,
         BraveExportError,
-        CredentialError,
         ImladrisError,
         LockAlreadyHeld,
         OSError,

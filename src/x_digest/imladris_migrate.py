@@ -1,7 +1,7 @@
-"""Send the archive to Imladris through its `append` tool.
+"""Migrate the archive to Imladris through its `append` tool.
 
-Every push sends the whole archive. Imladris skips items it already holds, so the
-first push migrates the archive and each later push adds what changed.
+A run sends the whole archive. Imladris skips items it already holds, so a run that
+stopped halfway can be run again.
 """
 
 from __future__ import annotations
@@ -20,8 +20,6 @@ import httpx2
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
-from . import credentials
-from .config import Settings
 from .db import Database
 from .paths import resolve_stored_path
 
@@ -35,7 +33,6 @@ POST_KINDS = (
 BATCH_ITEMS = 50
 # Imladris refuses request bodies over 4 MB; one post with its raw object can pass 700 KB.
 BATCH_BYTES = 2_000_000
-TOKEN_FIELD = "token"
 
 
 class ImladrisError(RuntimeError):
@@ -210,13 +207,6 @@ def _paper_text(path: Path) -> str:
     for section in (".//article-meta/title-group", ".//article-meta/abstract", ".//body"):
         parts.extend(" ".join(" ".join(e.itertext()).split()) for e in root.iterfind(section))
     return "\n\n".join(part for part in parts if part)
-
-
-def read_token(settings: Settings, item: str) -> str:
-    """Return a client token for Imladris from Proton Pass."""
-    if not settings.secrets_vault:
-        raise ValueError("XDIGEST_SECRETS_VAULT must name the Proton Pass vault with the tokens")
-    return credentials.read_field(settings.secrets_vault, item, TOKEN_FIELD)
 
 
 def append(url: str, token: str, items: list[dict[str, Any]]) -> tuple[int, int]:

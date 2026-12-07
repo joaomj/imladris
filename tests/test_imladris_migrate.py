@@ -1,4 +1,4 @@
-"""The archive reaches Imladris through `x-digest imladris-push`, against a running Imladris."""
+"""The archive reaches Imladris through `x-digest imladris-migrate`, against a running Imladris."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from test_fulltext import URL as PAPER_URL
 from test_fulltext import _scenario
 from test_saved import _entry, _failure_outcome, _page_outcome, _pdf_outcome, _ScriptFetcher
 
-from x_digest import cli, credentials, imladris_push, saved_pipeline
+from x_digest import cli, imladris_migrate, saved_pipeline
 from x_digest.brave import write_export
 from x_digest.bronze import BronzeWriter, BronzeWriteRequest
 from x_digest.config import Settings
@@ -119,20 +119,14 @@ def vault(tmp_path: Path, served: dict[str, Any], monkeypatch: pytest.MonkeyPatc
     path.mkdir()
     _seed_posts(path)
     _seed_saved(path)
-    tokens = {"imladris-x-collector": "writer", "imladris-brave-collector": "writer"}
-    monkeypatch.setattr(
-        credentials,
-        "read_field",
-        lambda _vault, item, _field: served["tokens"][tokens[item]],
-    )
+    monkeypatch.setenv("XDIGEST_IMLADRIS_TOKEN", served["tokens"]["writer"])
     monkeypatch.setenv("XDIGEST_VAULT_PATH", str(path))
-    monkeypatch.setenv("XDIGEST_SECRETS_VAULT", "test")
     monkeypatch.setenv("XDIGEST_IMLADRIS_URL", served["url"])
     return path
 
 
-def _push(capsys: pytest.CaptureFixture[str]) -> tuple[int, Any]:
-    code = cli.main(["imladris-push"])
+def _migrate(capsys: pytest.CaptureFixture[str]) -> tuple[int, Any]:
+    code = cli.main(["imladris-migrate"])
     captured = capsys.readouterr()
     return code, json.loads(captured.out) if code == 0 else captured.err
 
@@ -141,12 +135,12 @@ def _rows(served: dict[str, Any], sql: str) -> list[list[Any]]:
     return served["store"].query(sql)["rows"]
 
 
-def test_first_push_migrates_and_second_push_adds_nothing(
+def test_first_run_migrates_and_a_second_run_adds_nothing(
     vault: Path, served: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    code, first = _push(capsys)
+    code, first = _migrate(capsys)
     assert code == 0, first
-    again_code, again = _push(capsys)
+    again_code, again = _migrate(capsys)
 
     assert first["x"] == {
         "sent": 2,
@@ -176,7 +170,7 @@ def test_first_push_migrates_and_second_push_adds_nothing(
 def test_posts_keep_full_text_folders_and_their_x_objects(
     served: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _push(capsys)
+    _migrate(capsys)
 
     rows = _rows(
         served,
@@ -199,7 +193,7 @@ def test_posts_keep_full_text_folders_and_their_x_objects(
 def test_saved_pages_carry_the_time_they_were_saved_and_papers_their_full_text(
     served: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _push(capsys)
+    _migrate(capsys)
 
     pages = {
         row[0]: row[1:]
@@ -223,7 +217,7 @@ def test_saved_pages_carry_the_time_they_were_saved_and_papers_their_full_text(
 def test_a_search_finds_migrated_items(
     served: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _push(capsys)
+    _migrate(capsys)
 
     found = _rows(
         served,
@@ -234,17 +228,22 @@ def test_a_search_finds_migrated_items(
 
 
 @pytest.mark.usefixtures("vault")
-def test_a_refused_token_or_an_unreachable_server_fails_the_push(
+def test_a_missing_or_refused_token_or_an_unreachable_server_fails_the_run(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(credentials, "read_field", lambda *_: "not-a-token")
-    code, error = _push(capsys)
+    monkeypatch.delenv("XDIGEST_IMLADRIS_TOKEN")
+    code, error = _migrate(capsys)
+    assert code != 0
+    assert "XDIGEST_IMLADRIS_TOKEN" in error
+
+    monkeypatch.setenv("XDIGEST_IMLADRIS_TOKEN", "not-a-token")
+    code, error = _migrate(capsys)
     assert code != 0
     assert "Imladris refused the token (HTTP 401)" in error
 
     monkeypatch.setenv("XDIGEST_IMLADRIS_URL", "http://127.0.0.1:9/mcp")
-    code, error = _push(capsys)
+    code, error = _migrate(capsys)
     assert code != 0
     assert "could not reach Imladris" in error
 
@@ -253,9 +252,9 @@ def test_a_refused_token_or_an_unreachable_server_fails_the_push(
 def test_large_items_are_sent_in_batches_under_the_request_limit(
     served: dict[str, Any], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    collect = imladris_push.collect_posts
+    collect = imladris_migrate.collect_posts
 
-    def large_posts(database: Database, vault_path: Path) -> imladris_push.Collected:
+    def large_posts(database: Database, vault_path: Path) -> imladris_migrate.Collected:
         collected = collect(database, vault_path)
         big = collected.items[0]
         collected.items = [
@@ -264,8 +263,8 @@ def test_large_items_are_sent_in_batches_under_the_request_limit(
         ]
         return collected
 
-    monkeypatch.setattr(imladris_push, "collect_posts", large_posts)
-    code, report = _push(capsys)
+    monkeypatch.setattr(imladris_migrate, "collect_posts", large_posts)
+    code, report = _migrate(capsys)
 
     assert code == 0, report
     assert report["x"]["added"] == LARGE_POSTS
