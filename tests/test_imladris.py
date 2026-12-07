@@ -2,27 +2,22 @@
 
 from __future__ import annotations
 
-import socket
 import sqlite3
-import threading
 import time
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import anyio
 import httpx2
 import pytest
-import uvicorn
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
 from imladris import server as imladris_server
 from imladris import store as imladris_store
-from imladris.server import TokenFile, build_app, main
+from imladris.server import main
 from imladris.store import Item, QueryError, Store
 
-HOST = "127.0.0.1"
 UNAUTHORIZED = 401
 
 
@@ -37,35 +32,6 @@ def _item(**overrides: Any) -> dict[str, Any]:
         "raw": {"id": "1"},
     }
     return item | overrides
-
-
-@pytest.fixture
-def served(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> Iterator[dict[str, Any]]:
-    tokens_path = tmp_path / "tokens.json"
-    issued = {}
-    for client, access in [("finrod", "read,write"), ("reader", "read"), ("writer", "write")]:
-        main(["token-add", client, "--access", access, "--tokens", str(tokens_path)])
-        issued[client] = capsys.readouterr().out.strip()
-
-    with socket.socket() as probe:
-        probe.bind((HOST, 0))
-        port = probe.getsockname()[1]
-    store = Store(tmp_path / "imladris.sqlite")
-    app = build_app(store, TokenFile(tokens_path), HOST, port)
-    uv = uvicorn.Server(uvicorn.Config(app, host=HOST, port=port, log_level="warning"))
-    thread = threading.Thread(target=uv.run, daemon=True)
-    thread.start()
-    while not uv.started:
-        time.sleep(0.01)
-    yield {
-        "url": f"http://{HOST}:{port}/mcp",
-        "tokens": issued,
-        "store": store,
-        "tokens_path": tokens_path,
-    }
-    uv.should_exit = True
-    thread.join()
-    store.close()
 
 
 def _call(served: dict[str, Any], client: str | None, tool: str, arguments: dict[str, Any]) -> Any:
@@ -107,6 +73,26 @@ def test_changed_item_is_a_new_row_and_latest_shows_it(served: dict[str, Any]) -
         {"query": "SELECT (SELECT count(*) FROM items), labels, at FROM latest"},
     )
     assert result["rows"] == [[2, '["dentes"]', "2026-11-02T13:00:00.000Z"]]
+
+
+def test_seen_at_is_the_client_time_when_given_and_the_append_time_otherwise(
+    served: dict[str, Any],
+) -> None:
+    _call(
+        served,
+        "finrod",
+        "append",
+        {"items": [_item(seen_at="2026-05-25T15:24:43+02:00"), _item(source_id="2")]},
+    )
+
+    result = _call(
+        served,
+        "finrod",
+        "sql",
+        {"query": "SELECT source_id, seen_at, seen_at > '2026-12' FROM latest ORDER BY source_id"},
+    )
+    assert result["rows"][0] == ["1", "2026-05-25T13:24:43.000Z", 0]
+    assert result["rows"][1][2] == 1
 
 
 def test_full_text_search_ignores_accents_and_word_endings(served: dict[str, Any]) -> None:

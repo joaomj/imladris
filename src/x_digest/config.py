@@ -191,6 +191,9 @@ class Settings(BaseSettings):
     saved_max_bytes: int = Field(default=25_000_000, gt=0)
     saved_max_attempts: int = Field(default=3, ge=1, le=10)
     saved_fulltext_enabled: bool = True
+    imladris_url: str = "http://minipc-linux:8765/mcp"
+    imladris_x_token_item: str = "imladris-x-collector"
+    imladris_brave_token_item: str = "imladris-brave-collector"
 
     @field_validator("telegram_bot_token", "telegram_chat_id", "llm_api_key", mode="before")
     @classmethod

@@ -51,6 +51,21 @@ status=0
 run_due sync sync || status=$?
 run_due brave-sync brave-sync || status=$?
 
+# Send the archive to Imladris after any sync that succeeded since the last
+# push. Imladris skips what it already holds; a failed push is retried hourly.
+last_push=$(cat data/logs/imladris-push.last-success 2>/dev/null || echo 0)
+for source in sync brave-sync; do
+    if [ "$(cat "data/logs/$source.last-success" 2>/dev/null || echo 0)" -gt "$last_push" ]; then
+        started=$(date +%s)
+        if .venv/bin/python -m x_digest imladris-push > /dev/null; then
+            echo "$started" > data/logs/imladris-push.last-success
+        else
+            status=1
+        fi
+        break
+    fi
+done
+
 # A sync can collect posts and still fail to deliver the digest. The batch
 # stays pending, so resend it while the newest digest event is not a success.
 if .venv/bin/python -m x_digest health | grep -q '"digest_incomplete"' && take_attempt digest; then

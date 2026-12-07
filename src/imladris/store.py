@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS items (
     source_id TEXT NOT NULL,   -- the source's own ID: message number, post ID, or URL
     author    TEXT NOT NULL CHECK (author IN ('me', 'finrod', 'other')),
     at        TEXT NOT NULL,   -- when it was said or published, ISO 8601 UTC
-    seen_at   TEXT NOT NULL,   -- when Imladris received it, ISO 8601 UTC
+    seen_at   TEXT NOT NULL,   -- when the owner saved or received it, ISO 8601 UTC
     thread    TEXT,            -- the conversation, X thread, or paper it belongs to
     labels    TEXT NOT NULL DEFAULT '[]',  -- JSON array, such as X folder names
     title     TEXT,
@@ -85,6 +85,11 @@ class Item(BaseModel):
     at: Annotated[str, AfterValidator(_utc_iso)] = Field(
         description="When it was said or published, ISO 8601 with a time zone"
     )
+    seen_at: Annotated[str, AfterValidator(_utc_iso)] | None = Field(
+        default=None,
+        description="When the owner saved or received it, if the source records it,"
+        " ISO 8601 with a time zone. Defaults to the time of the append.",
+    )
     text: NonEmpty
     thread: str | None = None
     labels: list[str] = Field(default_factory=list)
@@ -119,14 +124,14 @@ class Store:
         self._write.close()
 
     def append(self, items: list[Item]) -> AppendResult:
-        seen_at = _format_utc(datetime.now(UTC))
+        now = _format_utc(datetime.now(UTC))
         rows = [
             (
                 item.source,
                 item.source_id,
                 item.author,
                 item.at,
-                seen_at,
+                item.seen_at or now,
                 item.thread,
                 json.dumps(sorted(set(item.labels)), ensure_ascii=False),
                 item.title,
