@@ -1,4 +1,4 @@
-"""Isolate tests from local state, and serve Imladris for tests that need it."""
+"""Serve Imladris for tests that need it."""
 
 import socket
 import threading
@@ -14,14 +14,6 @@ from imladris.server import TokenFile, build_app, main
 from imladris.store import Store
 
 HOST = "127.0.0.1"
-
-
-@pytest.fixture(autouse=True)
-def _isolate_state_home(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
-) -> None:
-    """Keep tests from reading or writing the developer's X token."""
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("state-home")))
 
 
 # A running Imladris with three clients: finrod (read and write), reader, and writer.

@@ -47,9 +47,6 @@ ENV/
 env.bak/
 venv.bak/
 
-# Tracked environment template (overrides global .env.* ignore)
-!.env.example
-
 # IDE
 .idea/
 .vscode/
@@ -62,12 +59,7 @@ venv.bak/
 Thumbs.db
 
 # Project-specific
-data/
-logs/
-*.log
 *.sqlite
 *.sqlite-*
-run.lock
-inspection/
 .agents/*
 !.agents/plans/

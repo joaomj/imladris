@@ -238,8 +238,8 @@ Each step ends with a check.
    Silver. Done on 6 December 2026: 635 posts, 60 pages, and 1 paper.
 3. **The collectors:** the X collector, the Brave extension, and the web
    fetcher, in that order. Then the old collectors, Bronze, and Silver are
-   removed; media in Bronze is deleted, and the backup keeps a copy. Check
-   for each: a new item reaches Imladris, and a second run adds nothing.
+   removed. Check for each: a new item reaches Imladris, and a second run
+   adds nothing. Done on 7 December 2026; Bronze and Silver are deleted.
 4. **Finrod writes:** a one-time job appends Finrod's existing history, and
    Finrod then appends each new message. Check: the counts match Finrod's
    log.
