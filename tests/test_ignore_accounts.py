@@ -5,7 +5,6 @@ from pathlib import Path
 from x_digest.cli import build_parser
 from x_digest.config import Settings, account_is_ignored, filter_ignored_posts
 from x_digest.db import Database, utc_now
-from x_digest.digest import DigestStore
 from x_digest.gold import GoldStore
 from x_digest.pipeline import Pipeline
 
@@ -106,26 +105,6 @@ def _insert_account_post(
             (post_id, author_id, username, post_id, f"Body {post_id}", post_id,
              utc_now(), utc_now()),
         )
-
-
-def test_digest_excludes_configured_and_auto_blocked_accounts(tmp_path: Path) -> None:
-    database = Database(tmp_path / "silver.sqlite")
-    database.initialize()
-    _insert_account_post(database, "701", "friend", "801")
-    _insert_account_post(database, "702", "Spammer", "802")
-    configured = DigestStore(database, Settings(vault_path=tmp_path, ignore_accounts=["spammer"]))
-    state = configured.load_state()
-    assert configured.pending_count(state["cursor"]) == 1
-    posts, _, _ = configured.select_batch(state["cursor"], 20)
-    assert [row["post_id"] for row in posts] == ["701"]
-    assert [row["post_id"] for row in configured.get_posts_by_ids(["701", "702"])] == ["701"]
-
-    database.set_checkpoint("ignore-accounts:auto", {"author_ids": ["802"]})
-    learned = DigestStore(database, Settings(vault_path=tmp_path))
-    learned_state = learned.load_state()
-    assert learned.pending_count(learned_state["cursor"]) == 1
-    learned_posts, _, _ = learned.select_batch(learned_state["cursor"], 20)
-    assert [row["post_id"] for row in learned_posts] == ["701"]
 
 
 def test_rebuild_silver_skips_ignored_accounts(tmp_path: Path) -> None:

@@ -12,7 +12,7 @@ import requests
 
 from x_digest.cli import main
 from x_digest.config import DEFAULT_X_SCOPE, Settings
-from x_digest.db import Database, utc_now
+from x_digest.db import Database
 from x_digest.lock import ProcessLock
 
 HTTP_OK = 200
@@ -24,8 +24,6 @@ OLD_REFRESH = "old-refresh-marker"
 NEW_ACCESS = "new-access-marker"
 NEW_REFRESH = "new-refresh-marker"
 CLIENT_SECRET = "client-secret-marker"
-BOT_CREDENTIAL = "bot-credential-marker"
-LLM_CREDENTIAL = "llm-credential-marker"
 LOGIN_CODE = "login-code-marker"
 PKCE_VERIFIER = "pkce-verifier-marker"
 
@@ -38,11 +36,8 @@ class ExternalServices:
         self.token_path = settings.state_dir / "oauth2.json"
         self.pkce_path = settings.state_dir / "pkce.json"
         self.requests: list[requests.PreparedRequest] = []
-        self.messages: list[str] = []
         self.reject_refresh = False
         self.reject_user = False
-        self.alert_timeout = False
-        self.alert_attempts = 0
         self.granted_scope = DEFAULT_X_SCOPE
         self.token_path.parent.mkdir(parents=True, exist_ok=True)
         self.token_path.write_text(
@@ -87,25 +82,6 @@ class ExternalServices:
             )
         elif path == "/2/users/owner/bookmarks":
             payload = {"data": [], "meta": {}}
-        elif path == "/api/v1/chat/completions":
-            summary = {
-                "takeaway": "The archived post is still available.",
-                "themes": [
-                    {
-                        "title": "Archive",
-                        "points": [{"text": "An archived finding", "post_ids": ["901"]}],
-                    }
-                ],
-            }
-            payload = {"choices": [{"message": {"content": json.dumps(summary)}}]}
-        elif path.endswith("/sendMessage"):
-            text = json.loads(request.body)["text"]
-            if "authorization needs attention" in text:
-                self.alert_attempts += 1
-                if self.alert_timeout:
-                    raise requests.Timeout("Delivery acknowledgment was lost")
-            self.messages.append(text)
-            payload = {"ok": True, "result": {"message_id": len(self.messages)}}
         else:
             raise AssertionError(f"Unexpected HTTP request: {path}")
         response = requests.Response()
@@ -136,14 +112,8 @@ def services(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Extern
         _env_file=None,
         vault_path=tmp_path,
         state_dir=tmp_path / "state",
-        secrets_vault=None,
         x_client_id="isolated-client",
-        **{
-            "x_client_secret": CLIENT_SECRET,
-            "telegram_bot_token": BOT_CREDENTIAL,
-            "telegram_chat_id": "123456",
-            "llm_api_key": LLM_CREDENTIAL,
-        },
+        x_client_secret=CLIENT_SECRET,
     )
     boundary = ExternalServices(settings)
     monkeypatch.setattr("x_digest.cli.load_settings", lambda: settings)
@@ -224,46 +194,17 @@ def test_login_callback_cannot_overwrite_credentials_during_sync(
         assert credential not in logs
 
 
-@pytest.mark.parametrize("failure", ["refresh-rejected", "api-unauthorized", "alert-timeout"])
-def test_authentication_failure_reports_failure_and_delivers_archive(
+@pytest.mark.parametrize("failure", ["refresh-rejected", "api-unauthorized"])
+def test_authentication_failure_fails_the_run_without_logging_credentials(
     services: ExternalServices, failure: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    services.reject_refresh = failure != "api-unauthorized"
+    services.reject_refresh = failure == "refresh-rejected"
     services.reject_user = failure == "api-unauthorized"
-    services.alert_timeout = failure == "alert-timeout"
-    database = Database(services.settings.database_path)
-    database.initialize()
-    with database.transaction() as connection:
-        connection.execute(
-            """INSERT INTO posts(post_id, username, created_at, url, text,
-               content_state, current_content_hash, first_seen_at, last_seen_at)
-               VALUES ('901', 'reader', '2026-08-01T00:00:00Z',
-               'https://x.com/reader/status/901', 'Archived finding',
-               'complete', 'hash-901', ?, ?)""",
-            (utc_now(), utc_now()),
-        )
     assert main(["sync"]) == CLI_FAILURE
-    assert services.alert_attempts == 1
-    digests = [text for text in services.messages if "Weekly digest" in text]
-    assert len(digests) == 1
-    assert "https://x.com/reader/status/901" in digests[0]
-    if failure != "alert-timeout":
-        alerts = [text for text in services.messages if "authorization needs attention" in text]
-        assert len(alerts) == 1
-        assert "uv run x-digest auth" in alerts[0]
-    with database.connect() as connection:
-        run = connection.execute("SELECT status, counts_json FROM runs").fetchone()
+    with Database(services.settings.database_path).connect() as connection:
+        run = connection.execute("SELECT status FROM runs").fetchone()
     assert run["status"] == "failed"
-    counts = json.loads(run["counts_json"])
-    assert counts["digest_posts"] == 1
-    assert counts["digest_backlog"] == 0
-    if failure == "alert-timeout":
-        assert counts["auth_alert_failed"] == 1
-    else:
-        assert counts["auth_alert_sent"] == 1
-    assert main(["digest", "--dry-run"]) == 0
     output = capsys.readouterr()
-    assert json.loads(output.out)["pending_total"] == 0
-    logs = services.settings.log_path.read_text() + output.err
-    for credential in (OLD_REFRESH, NEW_REFRESH, CLIENT_SECRET, BOT_CREDENTIAL, LLM_CREDENTIAL):
+    logs = services.settings.log_path.read_text() + output.out + output.err
+    for credential in (OLD_REFRESH, NEW_REFRESH, CLIENT_SECRET):
         assert credential not in logs

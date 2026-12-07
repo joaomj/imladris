@@ -1,7 +1,7 @@
 # Usage
 
 Complete [setup](../README.md) first. Run these commands from the repository
-root. See [Operations](operations.md) for scheduling, digests, and backups.
+root. See [Operations](operations.md) for scheduling.
 
 ### Sync bookmarks
 
@@ -89,21 +89,6 @@ posts that still lack one, without any sync:
 ```bash
 uv run x-digest markdown
 ```
-
-### Check for silent failures
-
-Ask whether the last week produced what it should, without contacting X,
-OpenRouter, or Telegram:
-
-```bash
-uv run x-digest health
-```
-
-It reports a stalled run, a failed or missing latest run, a digest that never
-completed, and a backup that never succeeded or has aged. Add `--notify` to
-send the findings to Telegram. See
-[Daily problem report](operations.md#daily-problem-report) for the finding
-codes and the daily agent.
 
 ### Archive the Brave Reading List
 
@@ -230,7 +215,7 @@ everything.
 The current version does not include:
 
 - X write operations.
-- LLM-based collection or Brave digest delivery.
+- LLM-based collection.
 - PDF text extraction, general crawling, or full-text discovery outside PMC.
 - X data-export archive import.
 - A web interface.

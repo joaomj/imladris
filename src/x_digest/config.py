@@ -4,16 +4,10 @@ import os
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import AliasChoices, Field, field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-from . import credentials
-
 DEFAULT_X_SCOPE = "bookmark.read tweet.read users.read offline.access"
-DEFAULT_LLM_BASE_URL = "https://openrouter.ai/api/v1"
-DEFAULT_LLM_MODEL = "z-ai/glm-5.3-flash"
-TELEGRAM_BOT_TOKEN_ACCOUNT = "telegram-bot-token"
-TELEGRAM_CHAT_ID_ACCOUNT = "telegram-chat-id"
 
 
 AUTO_IGNORE_ACCOUNTS_KEY = "ignore-accounts:auto"
@@ -147,8 +141,6 @@ class Settings(BaseSettings):
     x_client_secret: str | None = None
     x_redirect_uri: str = "http://localhost:8080/callback"
     x_scope: str = DEFAULT_X_SCOPE
-    keychain_service: str = "x-digest"
-    secrets_vault: str | None = None
     state_dir: Path = Field(default_factory=_default_state_dir)
     max_results_per_page: int = Field(default=100, ge=1, le=100)
     max_retries: int = Field(default=3, ge=0, le=10)
@@ -162,26 +154,6 @@ class Settings(BaseSettings):
     log_level: Literal["debug", "info", "warning", "error"] = "info"
     log_max_bytes: int = Field(default=5_000_000, gt=0)
     log_backups: int = Field(default=5, ge=0)
-    telegram_bot_token: str | None = Field(
-        default=None,
-        validation_alias=AliasChoices("XDIGEST_TELEGRAM_BOT_TOKEN", "TELEGRAM_BOT_TOKEN"),
-    )
-    telegram_chat_id: str | None = Field(
-        default=None,
-        validation_alias=AliasChoices("XDIGEST_TELEGRAM_CHAT_ID", "TELEGRAM_USER_ID"),
-    )
-    telegram_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
-    llm_base_url: str = DEFAULT_LLM_BASE_URL
-    llm_api_key: str | None = None
-    llm_model: str = DEFAULT_LLM_MODEL
-    llm_reasoning_effort: Literal["xhigh", "high", "medium", "low", "minimal", "none"] = "low"
-    llm_max_tokens: int = Field(default=4000, ge=100, le=4000)
-    llm_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
-    health_stuck_run_minutes: int = Field(default=120, ge=5)
-    health_max_age_days: int = Field(default=8, ge=1)
-    digest_max_posts: int = Field(default=20, ge=1, le=50)
-    digest_max_chars_per_post: int = Field(default=800, ge=100, le=4000)
-    digest_prompt_max_chars: int = Field(default=12000, ge=2000, le=100000)
     brave_profile: str | None = None
     donsetch_bin: str = "donsetch"
     donsetch_timeout_seconds: float = Field(default=150.0, gt=0, le=600)
@@ -194,16 +166,6 @@ class Settings(BaseSettings):
     imladris_url: str = "http://minipc-linux:8765/mcp"
     imladris_token: str | None = None
 
-    @field_validator("telegram_bot_token", "telegram_chat_id", "llm_api_key", mode="before")
-    @classmethod
-    def empty_secret_becomes_missing(cls, value: Any) -> Any:
-        """Normalize blank credentials to missing so absence is explicit."""
-        if value is None:
-            return None
-        if isinstance(value, str) and not value.strip():
-            return None
-        return value
-
     @field_validator("vault_path", mode="after")
     @classmethod
     def normalize_vault_path(cls, value: Path) -> Path:
@@ -215,14 +177,6 @@ class Settings(BaseSettings):
     def use_default_scope_when_empty(cls, value: str | None) -> str:
         """Prevent an empty environment value from creating an invalid request."""
         return value.strip() if isinstance(value, str) and value.strip() else DEFAULT_X_SCOPE
-
-    @field_validator("secrets_vault", mode="before")
-    @classmethod
-    def blank_vault_disables_pass(cls, value: str | None) -> str | None:
-        """Treat an empty vault name as "do not read secrets from Proton Pass"."""
-        if isinstance(value, str) and not value.strip():
-            return None
-        return value
 
     @field_validator("state_dir", mode="after")
     @classmethod
@@ -259,25 +213,6 @@ class Settings(BaseSettings):
     def lock_path(self) -> Path:
         """Return the process lock path."""
         return self.vault_path / "run.lock"
-
-    def telegram_enabled(self) -> bool:
-        """Return True when Telegram delivery credentials are configured."""
-        return bool(self.telegram_bot_token and self.telegram_chat_id)
-
-    def llm_enabled(self) -> bool:
-        """Return True when an LLM API key is configured in env or Proton Pass."""
-        if self.llm_api_key:
-            return True
-        if not self.secrets_vault:
-            return False
-        try:
-            return bool(
-                credentials.read_field(
-                    self.secrets_vault, credentials.OPENROUTER_ITEM, credentials.OPENROUTER_FIELD
-                )
-            )
-        except credentials.CredentialError:
-            return False
 
 
 def load_settings() -> Settings:

@@ -106,13 +106,11 @@ uv run x-digest verify --full
 ## Optional setup
 
 - [Weekly collection schedule](docs/operations.md#automated-weekly-sync)
-- [Telegram digest](docs/operations.md#weekly-telegram-digest)
-- [Google Cloud Storage backup](docs/operations.md#backup-to-google-cloud-storage-free-tier)
 
 ## Documentation
 
 - [Usage](docs/usage.md): collection, search, export, and maintenance commands.
-- [Operations](docs/operations.md): scheduling, notifications, backup, and restore.
+- [Operations](docs/operations.md): scheduling and restore.
 - [Technical reference](docs/tech-context.md): architecture, configuration,
   data model, development, and troubleshooting.
 - [Second brain](docs/second-brain.md): the planned MCP service

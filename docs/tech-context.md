@@ -5,7 +5,7 @@ change the data model, synchronization flow, authentication flow, or archive
 layout. Run commands from the repository root.
 
 For setup, see [the README](../README.md). For routine commands, see
-[Usage](usage.md). For scheduling and backups, see [Operations](operations.md).
+[Usage](usage.md). For scheduling, see [Operations](operations.md).
 
 ## 1. Overview
 
@@ -18,8 +18,7 @@ command-line interface for search, inspection, export, and verification.
 The application exists to keep a private copy of bookmarked posts independent
 of X availability. It is an archive, not a publishing client. The current
 version does not create X posts, change bookmarks, or modify Brave. Collection
-does not call an LLM. The optional Telegram digest uses OpenRouter to summarize
-archived X posts.
+does not call an LLM.
 
 The main users are:
 
@@ -116,10 +115,7 @@ Imladris uses a local, three-layer data flow:
 14. Normalize posts and folder membership from the hydrated responses.
 15. Download media with `pending` status.
 16. Write a Markdown file for each new post.
-17. Deliver one pending Telegram digest batch through OpenRouter when
-    configured. Missing credentials or delivery failures never change the
-    archive status; the batch stays pending for the next run.
-18. Write the run manifest, including the measured X API usage summary.
+17. Write the run manifest, including the measured X API usage summary.
 19. Mark the run as `success` and record counts.
 
 `sync --full` disables the incremental stop in step 8 and the content skip in
@@ -296,7 +292,6 @@ does not clear a failed download of the original saved PDF.
 | CLI | Python `argparse` | Entry point is `x-digest`. |
 | API client | `xdk` | `>=0.10.0`; use only official X API operations. |
 | Settings | `pydantic-settings` | `>=2.14.2`; environment prefix is `XDIGEST_`. |
-| Static secrets | `pass-cli` | Reads Proton Pass fields from the machine's secrets vault. |
 | OAuth token | Owner-only JSON file | `state_dir/oauth2.json`, mode 0600. |
 | Database | SQLite | WAL mode and foreign keys are enabled. |
 | Search | SQLite FTS5 | Falls back to `LIKE` when an FTS query cannot run. |
@@ -420,15 +415,13 @@ verification, and rebuild through `argparse`.
 
 ### 4.10 Keep the rotating token out of the OS credential store
 
-**Decision:** Keep the X OAuth token in `state_dir/oauth2.json` with mode 0600
-and read static secrets from Proton Pass through `pass-cli`. Store neither in
-the macOS login Keychain.
+**Decision:** Keep the X OAuth token in `state_dir/oauth2.json` with mode 0600,
+not in the macOS login Keychain.
 
 **Reason:** A Keychain item names the programs allowed to use it. A program that
 is not on that list blocks until the dialog is answered, and nothing times out.
 On 2026-10-25 a launchd-started sync waited four hours for such a dialog before
-writing its first event, and the weekly backup had already given up. Static
-secrets moved to Proton Pass and the rotating token moved to a file the service
+writing its first event. The rotating token moved to a file the service
 reads without a prompt.
 
 **Trade-off:** The token file is plaintext, readable by any process running as
@@ -445,7 +438,7 @@ imladris/
 ├── README.md                 # Setup guide
 ├── docs/
 │   ├── usage.md              # Commands and collection behavior
-│   ├── operations.md         # Scheduling, digest, and backup setup
+│   ├── operations.md         # Scheduling setup
 │   └── tech-context.md       # This engineering reference
 ├── pyproject.toml            # Package metadata, dependencies, tools
 ├── uv.lock                   # Resolved dependency versions
@@ -611,10 +604,7 @@ directory.
 
 ## 7. Configuration Reference
 
-All environment settings use the `XDIGEST_` prefix, except two Telegram
-aliases kept for existing local setups: `TELEGRAM_BOT_TOKEN` is an alias for
-`XDIGEST_TELEGRAM_BOT_TOKEN`, and `TELEGRAM_USER_ID` is an alias for
-`XDIGEST_TELEGRAM_CHAT_ID`. Pydantic validates numeric
+All environment settings use the `XDIGEST_` prefix. Pydantic validates numeric
 limits when `Settings` loads.
 
 | Environment variable | Default | Purpose |
@@ -624,23 +614,7 @@ limits when `Settings` loads.
 | `XDIGEST_X_CLIENT_SECRET` | None | Optional X client secret. |
 | `XDIGEST_X_REDIRECT_URI` | `http://localhost:8080/callback` | OAuth callback URI. |
 | `XDIGEST_X_SCOPE` | `bookmark.read tweet.read users.read offline.access` | OAuth read scopes. |
-| `XDIGEST_KEYCHAIN_SERVICE` | `x-digest` | Keychain service name, used only for the optional Telegram token fallback. |
-| `XDIGEST_SECRETS_VAULT` | unset | Proton Pass vault that holds the static secrets; required for Proton Pass lookups. An unset or empty value disables them. |
 | `XDIGEST_STATE_DIR` | `$XDG_STATE_HOME/x-digest` | Directory for the OAuth token and PKCE state. |
-| `XDIGEST_TELEGRAM_BOT_TOKEN` | None | Telegram bot token. `TELEGRAM_BOT_TOKEN` is accepted as an alias. |
-| `XDIGEST_TELEGRAM_CHAT_ID` | None | Telegram recipient chat ID. `TELEGRAM_USER_ID` is accepted as an alias. |
-| `XDIGEST_TELEGRAM_TIMEOUT_SECONDS` | `10.0` | Telegram request timeout. Range: greater than 0 and at most 60. |
-| `XDIGEST_LLM_BASE_URL` | `https://openrouter.ai/api/v1` | OpenAI-compatible LLM base URL. |
-| `XDIGEST_LLM_API_KEY` | None | OpenRouter API key. Falls back to the `x-digest-openrouter` Proton Pass item. |
-| `XDIGEST_LLM_MODEL` | `z-ai/glm-5.3-flash` | Digest model routed to the cheapest Zero Data Retention provider. |
-| `XDIGEST_LLM_REASONING_EFFORT` | `low` | Reasoning effort sent as `reasoning.effort`. One of `xhigh`, `high`, `medium`, `low`, `minimal`, `none`. |
-| `XDIGEST_LLM_MAX_TOKENS` | `4000` | Maximum LLM response tokens. Range: 100 to 4000. |
-| `XDIGEST_LLM_TIMEOUT_SECONDS` | `30.0` | LLM request timeout. Range: greater than 0 and at most 120. |
-| `XDIGEST_DIGEST_MAX_POSTS` | `20` | Maximum posts per digest batch. Range: 1 to 50. |
-| `XDIGEST_DIGEST_MAX_CHARS_PER_POST` | `800` | Upper bound for post body text in the prompt. Range: 100 to 4000. |
-| `XDIGEST_DIGEST_PROMPT_MAX_CHARS` | `12000` | Total prompt budget including instructions and metadata. |
-| `XDIGEST_HEALTH_STUCK_RUN_MINUTES` | `120` | Age after which a `running` run is reported as stalled. Minimum 5. |
-| `XDIGEST_HEALTH_MAX_AGE_DAYS` | `8` | Window for the health check: latest run, newest digest event, and last successful backup. Minimum 1. |
 | `XDIGEST_MAX_RESULTS_PER_PAGE` | `100` | X bookmark page size. Range: 1 to 100. |
 | `XDIGEST_MAX_RETRIES` | `3` | Retries after transient API failures. Range: 0 to 10. |
 | `XDIGEST_RETRY_BASE_SECONDS` | `1.0` | Exponential backoff base. Range: greater than 0 and at most 60. |
@@ -677,7 +651,6 @@ log_dir       = <vault>/logs
 log_run_dir   = <vault>/logs/runs
 lock_path     = <vault>/run.lock
 bronze_root   = <vault>/bronze
-backup_stamp  = <vault>/state/backup.last-success
 ```
 
 ## 8. Data Model
@@ -935,11 +908,7 @@ and failed token saves produce events without credential values.
 
 - The X OAuth token and PKCE state are owner-only files under `state_dir`,
   not OS credential-store items (section 4.10).
-- Static secrets come from Proton Pass through `pass-cli`, selected by
-  `XDIGEST_SECRETS_VAULT`: the GCS service-account JSON and the OpenRouter key.
-- Client credentials and the Telegram bot token are loaded from environment
-  variables or `.env`. A Keychain item named by `XDIGEST_KEYCHAIN_SERVICE` is
-  only a fallback for the Telegram token.
+- Client credentials are loaded from environment variables or `.env`.
 - The `.env` file is ignored by Git.
 - The application log does not intentionally write tokens or secrets.
 - Bronze content, SQLite data, and media remain local files.
@@ -1085,27 +1054,6 @@ API access, so it consumes no X tokens. It is idempotent: it only creates
 missing files, which also backfills posts archived before this feature
 existed.
 
-### 13.7 Silent failures and the health check
-
-Two failures used to pass unseen: a run that stalls after its row is inserted,
-and a digest that fails after collection succeeds. The run row records
-`started_at` and status `running` before any network or credential work, and
-every run emits a `run_started` event and, once the stored token is read, a
-`token_loaded` event. A stall therefore has a first and a last timestamp in
-`run_events` and in `data/logs/runs/<run_id>.jsonl`.
-
-`x-digest health` turns that evidence into a report. It reads `runs`,
-`run_events`, and the backup success stamp; it writes nothing and performs no
-network call unless `--notify` is set. Stalled runs, a failed or missing latest
-run, a digest whose newest event is not a send, and an aging or absent backup
-each produce a named finding. The command exits 1 when findings exist, so a
-scheduler can treat it as a failure.
-
-The digest fails as `digest_failed` with the category and, for a validation
-error, the reason. A validation failure triggers one repeat request to the
-model before delivery gives up, because the failure mode that lost the
-2026-10-25 digest was a model response that did not validate.
-
 ## 14. Manual Operations
 
 Commands run manually or through the optional scheduler (section 17). Normal
@@ -1172,119 +1120,7 @@ Check `content_state` and `article_body`. A complete Article body is stored in
 Copy the complete project directory, including `data/`. The default vault
 follows the directory that contains `pyproject.toml`. The OAuth token in
 `state_dir` does not move with the files; copy it to the same path on the new
-machine or authorize the account again. Point `XDIGEST_SECRETS_VAULT` at the
-vault that holds the machine's secrets.
-
-### 14.2 Backup and restore
-
-Back up these items together:
-
-- `data/bronze/`
-- `data/silver.sqlite`
-- `data/logs/` when operational history matters
-- The local `.env` through a separate secure secret process
-- `state_dir/oauth2.json` and the Proton Pass items, through reauthorization
-  or the operator's Proton Pass account
-
-After restore, run:
-
-```bash
-uv run x-digest verify --full
-uv run x-digest status
-```
-
-Do not restore personal archive data into a shared repository or commit it to
-Git.
-
-The weekly backup uses `scripts/backup-to-drive.sh` with `rclone` to Google
-Cloud Storage. The bucket name and `rclone` remote come from
-`XDIGEST_BACKUP_BUCKET` and `XDIGEST_BACKUP_REMOTE` (defaults to `gcs`). The
-script waits for the installed combined collection job to stop. It aborts if
-launchd status cannot be read or collection remains active for 30 minutes. The
-agent fires again at 10:15, 14:15, and 18:15 on the same Sunday, and each
-attempt exits before reading Proton Pass when `data/state/backup.last-success`
-already names the current day. A completed copy writes that file, so a
-postponed 06:15 attempt costs a delay rather than a week. It then:
-
-1. Takes a consistent `sqlite3 .backup` snapshot of `silver.sqlite` into a
-   temporary staging directory.
-2. Copies `data/` to `gcs:YOUR_BUCKET` on the `gcs` remote
-   (`google cloud storage` with `bucket_policy_only = true`), excluding
-   `silver.sqlite*`.
-3. Uploads the snapshot as `silver.sqlite` with `rclone copyto`, replacing the
-   live database with the consistent copy.
-4. Verifies the upload with `rclone check --one-way`.
-
-Use a private `STANDARD` bucket in an Always Free region (`us-central1`,
-`us-west1`, `us-east1`) with uniform bucket-level access, public access
-prevention enforced, and 7 day soft delete. The script logs to
-`data/logs/backup.log`. Files on the bucket are never deleted; the backup only
-grows. A launchd agent runs the script every Sunday at 06:15, 10:15, 14:15,
-and 18:15, after the weekly sync. Install the agent with
-`scripts/install-backup-scheduler.sh` and remove it with
-`scripts/install-backup-scheduler.sh --remove`.
-
-The service-account JSON is stored in Proton Pass as the hidden field
-`service-account-json` of the `x-digest-gcs-backup` item in the machine's
-secrets vault. The script runs `pass-cli item view` and exports the result as
-`RCLONE_GCS_SERVICE_ACCOUNT_CREDENTIALS` for `rclone`. A missing item or a
-failed read stops the backup instead of falling back silently.
-
-`pass-cli` needs `PROTON_PASS_KEY_PROVIDER` from the environment: the
-installers write it into every x-digest LaunchAgent, and a shell that sources
-the local profile has it too.
-Without it, `pass-cli` looks for the session key in the OS keyring and cannot
-open its local database.
-
-Create the item without putting the JSON on the command line:
-
-```bash
-jq -Rs '{title: "x-digest-gcs-backup", note: "GCS service-account JSON for the monthly backup.", sections: [{section_name: "Credentials", fields: [{field_name: "service-account-json", field_type: "hidden", value: (rtrimstr("\n"))}]}]}' \
-  "$HOME/.config/gcloud/your-key.json" \
-  | pass-cli item create custom --vault-name your-vault-name --from-template -
-```
-
-Run `scripts/backup-to-drive.sh` before you remove the source JSON file. A
-successful `data/logs/backup.log` ends with `backup end`.
-
-### 14.3 Weekly Telegram content digest
-
-Unrestricted sync attempts one digest batch after collection. If collection
-fails, the sync still attempts the batch from archived posts and reports failure.
-Bounded syncs and dry runs do not send digests or authentication alerts. A batch
-contains the oldest undelivered posts, up to `XDIGEST_DIGEST_MAX_POSTS`, with
-newer posts retained in the backlog. The digest checkpoint
-`digest:delivery` in `checkpoints` tracks the cursor, frozen rendered chunks,
-and acknowledged chunk progress independently of archive runs.
-
-`DigestBuilder` requests structured JSON from OpenRouter model
-`z-ai/glm-5.3-flash` over `https://openrouter.ai/api/v1/chat/completions`
-with low reasoning effort (`"reasoning": {"effort": "low"}`, tunable via
-`XDIGEST_LLM_REASONING_EFFORT`) and cheapest Zero Data Retention routing:
-
-```json
-{"zdr": true, "provider": {"sort": "price", "zdr": true, "data_collection": "deny"}}
-```
-
-The prompt stays below `XDIGEST_DIGEST_PROMPT_MAX_CHARS`, including
-instructions and metadata. Bookmark content is treated as untrusted data.
-Output citations are validated against selected post IDs, then rendered
-locally as escaped HTML with canonical source links.
-
-`TelegramSender` packs rendered blocks into at most three 4000-character
-messages. Each Telegram chunk uses a 10-second timeout; OpenRouter uses a
-30-second timeout. Both retry transient HTTP statuses once initially plus
-three retries with 1s, 2s, and 4s backoff. Logs retain status codes and error
-categories only, never tokens, chat IDs, keys, or response bodies.
-
-Rejected credential refreshes and X API HTTP 401 responses also trigger a
-Telegram authentication alert. Alerts use one delivery attempt and do not
-require OpenRouter. If an alert fails, the sync records the failure and still
-attempts the archived digest. Collection and recovery errors remain available
-through the exception chain; the command continues to report failure.
-
-See [X authentication failures](operations.md#x-authentication-failures) for
-recovery instructions and the refresh log events.
+machine or authorize the account again.
 
 ## 15. Monitoring and Observability
 
@@ -1428,18 +1264,16 @@ session. The plist runs `scripts/x-digest-sync` at load, at the Sunday time, and
 hour. The script exits unless the latest Sunday 06:00 is newer than the start
 of the last successful sync, recorded in `data/logs/sync.last-success`. A week
 missed while the Mac was off therefore runs at the next login, and a failed
-run is retried hourly. When the newest digest event is a failure, the script also runs
-`digest --send` each hour to resend the pending batch. Each of the three jobs gets
+run is retried hourly. Each job gets
 at most 6 attempts per week, counted in `data/logs/<job>.attempts`, which holds
 the week start and the count. A job that used all attempts waits for the next
-week, and the daily `health` report names the failure. The script calls the project interpreter,
+week. The script calls the project interpreter,
 `.venv/bin/python`, so the job does not depend on the shell environment. Remove it with
 `scripts/install-scheduler.sh --remove`.
 
 launchd has no run time limit, so each job script runs itself under
-`/usr/bin/timeout`: collection and backup stop after 1 hour, and the problem
-report after 10 minutes. The plists
-keep starting the scripts directly, so Login Items still shows their names.
+`/usr/bin/timeout`: collection stops after 1 hour. The plist
+keeps starting the script directly, so Login Items still shows their names.
 
 The same script also runs `brave-sync` with its own stamp,
 `data/logs/brave-sync.last-success`, so a failed Brave collection retries hourly,
@@ -1456,26 +1290,12 @@ X uses the token in `state_dir`; Brave uses `XDIGEST_BRAVE_PROFILE` or
 A run that archives a snapshot and syncs it stays `success` even when some
 saved URLs cannot be fetched; those misses are counted and logged as
 `fetch_incomplete`, because paywalls and bot blocks are normal. Authentication,
-permission, and database errors still fail the run, and the daily `health`
-report names it.
+permission, and database errors still fail the run.
 
-The installers write `PROTON_PASS_KEY_PROVIDER=fs` into each agent, so a
-reinstall keeps the `pass-cli` environment the credential reads depend on.
 Re-run the installer to replace an existing X-only job. The label and log paths
 stay unchanged. `RunAtLoad=false` prevents immediate collection on installation
 or login. Updating code alone does not replace an installed plist. Donsetch must
 be available to the same macOS user.
-
-A second LaunchAgent runs the Google Cloud Storage backup every Sunday at
-06:15, 10:15, 14:15, and 18:15, after the sync agent. It is installed with
-`scripts/install-backup-scheduler.sh` and removed with the `--remove` flag. The
-backup script reads its credential from Proton Pass through `pass-cli`. See
-section 14.2 for the backup behavior and SSH setup instructions.
-
-A third LaunchAgent runs `x-digest health --notify` every day at 07:00, after
-the Sunday collection and backup windows. It is installed with
-`scripts/install-health-scheduler.sh` and removed with the `--remove` flag. It
-writes to `data/logs/health.out.log` and `data/logs/health.err.log`.
 
 There are no staging or production environments, CI workflows, containers, or
 release automation in the repository. A local release consists of:
@@ -1495,11 +1315,9 @@ contain personal X data.
 The following limits are part of the current version:
 
 - The application supports one X account per local state directory.
-- Static secrets assume Proton Pass and `pass-cli` are available.
 - The application has no web interface.
 - The application performs no X write operations.
 - The application does not import X data-export archives.
-- The optional LLM digest covers X posts only, not Brave saves.
 - Saved PDFs and PMC XML are not converted to searchable body text.
 - DOI-only saves do not trigger full-text discovery.
 - Blocked source URLs remain failures even when separate PMC XML is available.

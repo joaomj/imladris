@@ -7,9 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import requests
-
-from .auth import AuthError, XAuthenticationError, authenticated_client
+from .auth import authenticated_client
 from .bronze import BronzeWriter, BronzeWriteRequest
 from .config import (
     AUTO_IGNORE_ACCOUNTS_KEY,
@@ -19,14 +17,12 @@ from .config import (
     folder_is_ignored,
 )
 from .db import Database, utc_now
-from .digest_service import DigestContext, DigestDependencies, DigestService
 from .lock import ProcessLock
 from .logging_setup import JsonlLogger
 from .markdown import MarkdownWriter
 from .media import MediaDownloader
 from .paths import resolve_stored_path
 from .silver import SilverNormalizer
-from .telegram import TelegramSender
 from .x_api import MAX_POST_IDS_PER_REQUEST, XApi
 
 HTTP_UNAUTHORIZED = 401
@@ -156,21 +152,6 @@ class Pipeline:
         )
         self._purge_blocked_posts(sync_run.run_id, active_accounts, sync_run.counts)
         self._archive_media_and_markdown(sync_run.run_id, sync_run.counts)
-
-    def _send_digest(self, run_id: str, counts: dict[str, int]) -> None:
-        """Deliver one pending digest batch without failing the archive run."""
-        context = DigestContext(
-            settings=self.settings,
-            database=self.database,
-            log=self.log,
-            correlation_id=run_id,
-            dependencies=DigestDependencies(
-                emit=lambda event, level="info", **details: self._event(
-                    run_id, "digest", event, level, **details
-                )
-            ),
-        )
-        DigestService(context).deliver(run_id, counts)
 
     def _archive_media_and_markdown(self, run_id: str, counts: dict[str, int]) -> None:
         """Download pending media, then write Markdown files for new posts."""
@@ -521,31 +502,22 @@ class Pipeline:
         api: Any = None
         try:
             with ProcessLock(self.settings.lock_path):
-                try:
-                    api = self.api or XApi(
-                        authenticated_client(self.settings, self.log, run_id),
-                        self.settings,
-                        self.log,
-                        run_id,
-                    )
-                    user_payload = api.current_user()
-                    user_data = user_payload.get("data", {})
-                    user_id = str(user_data["id"])
-                    self._event(run_id, "extract", "authenticated", user_id=user_id)
-                    cursor_value = self.database.get_checkpoint(f"bookmarks:{user_id}")
-                    cursor = (
-                        cursor_value.get("next_token") if isinstance(cursor_value, dict) else None
-                    )
-                    request = SyncRequest(max_pages, dry_run, ignore_folders, full, ignore_accounts)
-                    sync_run = SyncRun(api, user_id, run_id, counts, request)
-                    self._read_bookmark_pages(sync_run, cursor)
-                    self._finish_sync_stages(sync_run)
-                except Exception as collection_error:
-                    if not dry_run and max_pages is None:
-                        self._recover_failed_collection(run_id, counts, collection_error)
-                    raise
-                if not dry_run and max_pages is None:
-                    self._send_digest(run_id, counts)
+                api = self.api or XApi(
+                    authenticated_client(self.settings, self.log, run_id),
+                    self.settings,
+                    self.log,
+                    run_id,
+                )
+                user_payload = api.current_user()
+                user_data = user_payload.get("data", {})
+                user_id = str(user_data["id"])
+                self._event(run_id, "extract", "authenticated", user_id=user_id)
+                cursor_value = self.database.get_checkpoint(f"bookmarks:{user_id}")
+                cursor = cursor_value.get("next_token") if isinstance(cursor_value, dict) else None
+                request = SyncRequest(max_pages, dry_run, ignore_folders, full, ignore_accounts)
+                sync_run = SyncRun(api, user_id, run_id, counts, request)
+                self._read_bookmark_pages(sync_run, cursor)
+                self._finish_sync_stages(sync_run)
                 self._record_usage(run_id, api, counts)
                 self._finish(run_id, "success", counts)
                 self._event(run_id, "pipeline", "completed", counts=counts)
@@ -556,65 +528,6 @@ class Pipeline:
             self._finish(run_id, "failed", counts, str(error))
             self._event(run_id, "pipeline", "failed", "error", error=str(error))
             raise
-
-    def _recover_failed_collection(
-        self, run_id: str, counts: dict[str, int], collection_error: Exception
-    ) -> None:
-        """Alert on lost X access and deliver archived posts before reporting failure."""
-        failures = [collection_error]
-        unauthorized = (
-            isinstance(collection_error, requests.HTTPError)
-            and collection_error.response is not None
-            and collection_error.response.status_code == HTTP_UNAUTHORIZED
-        )
-        if isinstance(collection_error, XAuthenticationError) or unauthorized:
-            if self.settings.telegram_enabled():
-                try:
-                    TelegramSender(self.settings, self.log, run_id).send_alert(
-                        "<b>Imladris: X authorization needs attention</b>\n\n"
-                        "X bookmark collection failed. Run <code>uv run x-digest auth</code> "
-                        "from the project directory and complete the browser login.\n\n"
-                        "Imladris will still attempt the next digest batch from archived posts."
-                    )
-                    counts["auth_alert_sent"] = 1
-                    self._event(run_id, "auth", "authentication_alert_sent")
-                except Exception as alert_error:
-                    failures.append(alert_error)
-                    counts["auth_alert_failed"] = 1
-                    self._event(
-                        run_id,
-                        "auth",
-                        "authentication_alert_failed",
-                        "error",
-                        category=type(alert_error).__name__,
-                    )
-            else:
-                self._event(
-                    run_id,
-                    "auth",
-                    "authentication_alert_skipped",
-                    "warning",
-                    reason="missing_telegram_config",
-                )
-        self._event(run_id, "digest", "archived_digest_after_collection_failure")
-        try:
-            self._send_digest(run_id, counts)
-            if counts.get("digest_failed"):
-                failures.append(AuthError("Archived digest delivery failed; batch remains pending"))
-        except Exception as digest_error:
-            failures.append(digest_error)
-            self._event(
-                run_id,
-                "digest",
-                "archived_digest_failed",
-                "error",
-                category=type(digest_error).__name__,
-            )
-        if len(failures) > 1:
-            raise AuthError(
-                "X collection failed; recovery also failed. "
-                "See authentication_alert_failed and digest failure events in the run log."
-            ) from ExceptionGroup("Collection and recovery failures", failures)
 
     def _read_bookmark_pages(self, sync_run: SyncRun, cursor: str | None) -> None:
         """Fetch bookmark pages and archive new posts."""

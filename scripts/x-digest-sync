@@ -50,10 +50,4 @@ run_due() {
 status=0
 run_due sync sync || status=$?
 run_due brave-sync brave-sync || status=$?
-
-# A sync can collect posts and still fail to deliver the digest. The batch
-# stays pending, so resend it while the newest digest event is not a success.
-if .venv/bin/python -m x_digest health | grep -q '"digest_incomplete"' && take_attempt digest; then
-    .venv/bin/python -m x_digest digest --send
-fi
 exit "$status"

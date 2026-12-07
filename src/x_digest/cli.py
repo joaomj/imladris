@@ -18,17 +18,13 @@ from .auth import AuthError, TokenStore, authorization_url, exchange_callback
 from .brave import BraveExportError
 from .config import load_settings
 from .db import Database
-from .digest import DigestBuilder, DigestStore
-from .digest_service import DigestContext, DigestOptions, DigestService
 from .gold import GoldStore
-from .health import HealthCheck, render_alert
-from .lock import LockAlreadyHeld, ProcessLock
+from .lock import LockAlreadyHeld
 from .logging_setup import JsonlLogger
 from .markdown import MarkdownWriter
 from .pipeline import Pipeline
 from .saved_fetch import SavedFetchError
 from .saved_pipeline import SavedPipeline
-from .telegram import TelegramSender
 
 
 def _print(value: Any) -> None:
@@ -147,35 +143,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="skip one X account by username or author ID; repeat to ignore several",
     )
     commands.add_parser("markdown", help="write Markdown files for posts that do not have one yet")
-    digest = commands.add_parser("digest", help="preview or send the weekly digest")
-    digest_mode = digest.add_mutually_exclusive_group(required=True)
-    digest_mode.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="print the selected sources and layout preview without network calls",
-    )
-    digest_mode.add_argument(
-        "--send",
-        action="store_true",
-        help="generate the digest and send the next pending batch to Telegram",
-    )
-    digest.add_argument(
-        "--limit",
-        type=_positive_int,
-        default=None,
-        help="override digest_max_posts for this delivery",
-    )
-    digest.add_argument(
-        "--model",
-        default=None,
-        help="override llm_model for this delivery",
-    )
     commands.add_parser(
         "imladris-migrate",
         help="send the archive to Imladris once; needs XDIGEST_IMLADRIS_TOKEN with write access",
     )
-    health = commands.add_parser("health", help="report stalled runs and missed digests or backups")
-    health.add_argument("--notify", action="store_true", help="send findings to Telegram")
     _add_saved_commands(commands)
     return parser
 
@@ -191,63 +162,6 @@ def _handle_auth(args: argparse.Namespace, settings: Any, correlation_id: str) -
         print(authorization_url(settings))
         log.emit(correlation_id, "authorization_url_created", "info")
     return 0
-
-
-def _handle_digest(args: argparse.Namespace, settings: Any, correlation_id: str) -> int:
-    log = _logger_for(settings)
-    log.emit(correlation_id, "command_started", "debug", command="digest")
-    if args.limit is not None:
-        settings.digest_max_posts = args.limit
-    if args.model:
-        settings.llm_model = args.model
-    database = Database(settings.database_path)
-    database.initialize()
-    store = DigestStore(database, settings)
-    builder = DigestBuilder(settings)
-    if args.dry_run:
-        state = store.load_state()
-        limit = args.limit or settings.digest_max_posts
-        posts, _has_more, total = store.select_batch(state.get("cursor"), limit)
-        _system, _user, prompt_chars, _truncated = builder.build_prompt(posts)
-        preview = builder.build_preview(posts, prompt_chars)
-        log.emit(
-            correlation_id,
-            "command_completed",
-            "info",
-            command="digest",
-            mode="dry-run",
-            posts=len(posts),
-            prompt_chars=prompt_chars,
-        )
-        _print(
-            {
-                "mode": "dry-run",
-                "text": preview,
-                "post_ids": [str(row["post_id"]) for row in posts],
-                "prompt_chars": prompt_chars,
-                "pending_total": total,
-            }
-        )
-        return 0
-    if not settings.telegram_enabled() or not settings.llm_enabled():
-        print(
-            json.dumps({"error": "digest delivery is not configured"}, ensure_ascii=False),
-            file=sys.stderr,
-        )
-        return 2
-    context = DigestContext(
-        settings=settings,
-        database=database,
-        log=log,
-        correlation_id=correlation_id,
-        options=DigestOptions(limit=args.limit, model=args.model),
-    )
-    with ProcessLock(settings.lock_path):
-        counts: dict[str, int] = {}
-        result = DigestService(context).deliver(correlation_id, counts)
-    log.emit(correlation_id, "command_completed", "info", command="digest", mode="send", **result)
-    _print(result)
-    return 0 if result.get("status") in {"sent", "partial"} else 1
 
 
 def _handle_imladris_migrate(_args: argparse.Namespace, settings: Any, correlation_id: str) -> int:
@@ -281,42 +195,6 @@ def _handle_imladris_migrate(_args: argparse.Namespace, settings: Any, correlati
     )
     _print(report)
     return 0
-
-
-def _handle_health(args: argparse.Namespace, settings: Any, correlation_id: str) -> int:
-    log = _logger_for(settings)
-    log.emit(correlation_id, "command_started", "debug", command="health")
-    report = HealthCheck(settings).run()
-    findings = report["findings"]
-    level = "warning" if findings else "info"
-    log.emit(
-        correlation_id,
-        "command_completed",
-        level,
-        command="health",
-        status=report["status"],
-        findings=[finding["code"] for finding in findings],
-    )
-    if findings and args.notify:
-        if not settings.telegram_enabled():
-            print(
-                json.dumps(
-                    {"error": "health --notify requires Telegram configuration"},
-                    ensure_ascii=False,
-                ),
-                file=sys.stderr,
-            )
-            _print(report)
-            return 2
-        try:
-            TelegramSender(settings, log, correlation_id).send_alert(render_alert(report))
-        except Exception as error:
-            log.emit(correlation_id, "health_alert_failed", "error", category=type(error).__name__)
-            _print(report)
-            raise
-        log.emit(correlation_id, "health_alert_sent", level, findings=len(findings))
-    _print(report)
-    return 0 if report["status"] == "ok" else 1
 
 
 def _handle_live(args: argparse.Namespace, settings: Any, correlation_id: str) -> int:
@@ -547,8 +425,6 @@ def main(argv: list[str] | None = None) -> int:
             "sync": _handle_live,
             "probe-post": _handle_live,
             "probe-bookmarks": _handle_live,
-            "digest": _handle_digest,
-            "health": _handle_health,
             "imladris-migrate": _handle_imladris_migrate,
             "brave-sync": _handle_saved,
             "saved-search": _handle_saved,
