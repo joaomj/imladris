@@ -209,11 +209,17 @@ the tools and the collectors that use them is tested together.
   becomes `thread`. A run with nothing new makes 4 requests to X. Its local
   state is the X OAuth token and a block list. It is `imladris-x`, installed
   by `deploy/x-setup`.
-- **Brave extension**, daily. It sends every Reading List entry to `append`
-  with its URL, its title as the text, and the time Brave saved it. It sends
-  the whole list each time, so a day that fails is covered the next day. It
-  runs only while desktop Brave is open; entries saved on a phone arrive
-  through Brave Sync. Bookmarks are not collected.
+- **Brave extension**, `extension/`. When a page is saved to the Reading
+  List, it sends that page to `append` with its URL, its title as the text,
+  and the time Brave saved it. It sends only pages saved after the newest
+  page it sent: a page sent again with only its title would become the
+  latest version and hide the text the web fetcher added. A failed send is
+  retried when Brave starts and once a day. It runs only while desktop
+  Brave is open; entries saved on a phone arrive through Brave Sync.
+  Bookmarks are not collected. To install it, create a write-only token
+  (`imladris token-add brave --access write`), load `extension/` with Load
+  unpacked in `brave://extensions`, and fill in its options: the Imladris
+  URL, the token, and the save time of the newest page Imladris holds.
 - **Web fetcher**, daily. It asks Imladris which saved pages have only their
   title as text, gets their text from Exa, and appends it as a new version
   of the item. X and Reddit links are not fetched. Exa sees each saved URL.
