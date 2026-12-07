@@ -12,7 +12,7 @@ from test_fulltext import URL as PAPER_URL
 from test_fulltext import _scenario
 from test_saved import _entry, _failure_outcome, _page_outcome, _pdf_outcome, _ScriptFetcher
 
-from x_digest import cli, credentials, saved_pipeline
+from x_digest import cli, credentials, imladris_push, saved_pipeline
 from x_digest.brave import write_export
 from x_digest.bronze import BronzeWriter, BronzeWriteRequest
 from x_digest.config import Settings
@@ -22,6 +22,7 @@ from x_digest.silver import SilverNormalizer
 PAGE_URL = "https://example.com/a"
 PDF_URL = "https://example.com/b.pdf"
 FAILED_URL = "https://example.com/c"
+LARGE_POSTS = 8
 BRAVE_CREATION_US = 1_779_729_883_639_000  # 2026-05-25T17:24:43.639Z
 
 
@@ -246,3 +247,26 @@ def test_a_refused_token_or_an_unreachable_server_fails_the_push(
     code, error = _push(capsys)
     assert code != 0
     assert "could not reach Imladris" in error
+
+
+@pytest.mark.usefixtures("vault")
+def test_large_items_are_sent_in_batches_under_the_request_limit(
+    served: dict[str, Any], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    collect = imladris_push.collect_posts
+
+    def large_posts(database: Database, vault_path: Path) -> imladris_push.Collected:
+        collected = collect(database, vault_path)
+        big = collected.items[0]
+        collected.items = [
+            big | {"source_id": str(n), "raw": {"padding": "x" * 900_000}}
+            for n in range(LARGE_POSTS)
+        ]
+        return collected
+
+    monkeypatch.setattr(imladris_push, "collect_posts", large_posts)
+    code, report = _push(capsys)
+
+    assert code == 0, report
+    assert report["x"]["added"] == LARGE_POSTS
+    assert _rows(served, "SELECT count(*) FROM latest WHERE source = 'x'") == [[LARGE_POSTS]]

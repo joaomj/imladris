@@ -33,6 +33,8 @@ POST_KINDS = (
     "bookmark-probe-post",
 )
 BATCH_ITEMS = 50
+# Imladris refuses request bodies over 4 MB; one post with its raw object can pass 700 KB.
+BATCH_BYTES = 2_000_000
 TOKEN_FIELD = "token"
 
 
@@ -234,7 +236,7 @@ def append(url: str, token: str, items: list[dict[str, Any]]) -> tuple[int, int]
             ) as http,
             Client(streamable_http_client(url, http_client=http)) as client,
         ):
-            for batch in _batches(items, BATCH_ITEMS):
+            for batch in _batches(items):
                 result = await client.call_tool("append", {"items": batch})
                 if result.is_error:
                     message = " ".join(getattr(block, "text", "") for block in result.content)
@@ -251,6 +253,16 @@ def append(url: str, token: str, items: list[dict[str, Any]]) -> tuple[int, int]
         raise ImladrisError(f"could not reach Imladris at {url}: {group.exceptions[0]}") from None
 
 
-def _batches(items: list[dict[str, Any]], size: int) -> Iterable[list[dict[str, Any]]]:
-    for start in range(0, len(items), size):
-        yield items[start : start + size]
+def _batches(items: list[dict[str, Any]]) -> Iterable[list[dict[str, Any]]]:
+    """Yield batches of at most BATCH_ITEMS items and, unless one item is larger, BATCH_BYTES."""
+    batch: list[dict[str, Any]] = []
+    size = 0
+    for item in items:
+        item_size = len(json.dumps(item, ensure_ascii=False).encode())
+        if batch and (len(batch) == BATCH_ITEMS or size + item_size > BATCH_BYTES):
+            yield batch
+            batch, size = [], 0
+        batch.append(item)
+        size += item_size
+    if batch:
+        yield batch
