@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Copy a commit of this repository to the home server's source tree, ~/.local/share/imladris/src, replacing what is
+# there except the virtual environment. Then run deploy/setup on the server to install it.
+# Usage: deploy/push [ref]   (default HEAD)
+set -euo pipefail
+
+SERVER=${IMLADRIS_SERVER:-joao@minipc-linux}
+ref=${1:-HEAD}
+commit=$(git rev-parse --verify "$ref^{commit}")
+git archive --format=tar "$commit" | ssh "$SERVER" '
+  set -euo pipefail
+  src=$HOME/.local/share/imladris/src
+  mkdir -p -m 700 "$HOME/.local/share/imladris" "$src"
+  find "$src" -mindepth 1 -maxdepth 1 ! -name .venv -exec rm -rf {} +
+  tar -x -C "$src"
+'
+echo "Copied $commit to $SERVER. Install it there with: ~/.local/share/imladris/src/deploy/setup"

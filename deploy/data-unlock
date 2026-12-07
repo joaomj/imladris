@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# imladris-data.service runs this before Imladris starts. It reads the data passphrase from Proton Pass with the
+# service's agent token and mounts the encrypted data folder. The passphrase is deleted once the folder is mounted.
+# With IMLADRIS_INIT=1, deploy/setup runs it once to create the encrypted folder.
+set -euo pipefail
+
+ROOT=$HOME/.local/share/imladris
+ITEM=imladris-encryption-key
+
+# A throwaway Proton Pass session in the runtime folder; the server has no keyring, so the session key comes from here.
+export PROTON_PASS_SESSION_DIR=$RUNTIME_DIRECTORY/pass
+PROTON_PASS_ENCRYPTION_KEY=$(head -c 32 /dev/urandom | base64)
+export PROTON_PASS_ENCRYPTION_KEY PROTON_PASS_KEY_PROVIDER=env
+export PROTON_PASS_AGENT_REASON="Imladris is starting and unlocks its encrypted data"
+# At boot the network can come up after this service starts, so the login is retried for 2 minutes.
+for attempt in {1..12}; do
+  PROTON_PASS_PERSONAL_ACCESS_TOKEN=$(cat "$CREDENTIALS_DIRECTORY/pass-token") pass-cli login >/dev/null && break
+  (( attempt < 12 )) || { echo "Proton Pass login failed for 2 minutes. If the network is up, renew the agent token and run deploy/setup with it." >&2; exit 1; }
+  echo "Proton Pass login failed; trying again in 10 s." >&2
+  sleep 10
+done
+
+# The token sees only its item, shared to it alone, so the item is found through its share, not through the vault.
+share=$(pass-cli share list --output json | python3 -c 'import json, sys; print(next(s["id"] for s in json.load(sys.stdin)["shares"] if s["name"] == sys.argv[1]))' "$ITEM") ||
+  { echo "The agent token has no access to the Proton Pass item $ITEM." >&2; exit 1; }
+umask 077
+passphrase=$RUNTIME_DIRECTORY/passphrase
+trap 'rm -f "$passphrase"' EXIT
+pass-cli item view --share-id "$share" --item-title "$ITEM" --field password | tr -d '\n' > "$passphrase"
+pass-cli logout >/dev/null || echo "Proton Pass logout failed; the session expires by itself in 2 hours." >&2
+[[ -s $passphrase ]] || { echo "Proton Pass returned no password in $ITEM." >&2; exit 1; }
+
+if [[ ${IMLADRIS_INIT:-} == 1 && ! -d $ROOT/data.crypt ]]; then
+  rm -rf "$ROOT/data.crypt.new"
+  mkdir -m 700 "$ROOT/data.crypt.new"
+  gocryptfs -q -init -passfile "$passphrase" "$ROOT/data.crypt.new"
+  mv "$ROOT/data.crypt.new" "$ROOT/data.crypt"
+fi
+[[ -d $ROOT/data.crypt ]] || { echo "$ROOT/data.crypt does not exist. Run deploy/setup to create it." >&2; exit 1; }
+[[ -d $ROOT/data ]] || mkdir -m 700 "$ROOT/data"
+# gocryptfs forks into the background once the folder is mounted; imladris-data.service tracks that process.
+mountpoint -q "$ROOT/data" || gocryptfs -q -passfile "$passphrase" "$ROOT/data.crypt" "$ROOT/data"

@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Install or update Imladris on the home server, from the source tree at ~/.local/share/imladris/src. Safe to run
+# again: it installs the code and the units, and restarts the server on them.
+#
+# The first run asks for the Proton Pass agent token, seals it to this machine, and creates the encrypted data folder
+# with the passphrase from Proton Pass. Later runs ask again: paste a renewed token, or press Enter to keep the sealed
+# one. Needs gocryptfs, pass-cli, uv, and tailscale.
+set -euo pipefail
+
+ROOT=$HOME/.local/share/imladris
+export PATH=$HOME/.local/bin:$PATH
+here=$(cd "$(dirname "$0")/.." && pwd)
+[[ $here == "$ROOT/src" ]] || { echo "Run this from $ROOT/src/deploy, not from $here." >&2; exit 1; }
+for tool in gocryptfs pass-cli systemd-creds uv tailscale; do
+  command -v "$tool" >/dev/null || { echo "$tool is not installed." >&2; exit 1; }
+done
+
+(cd "$here" && uv sync --frozen --no-dev --quiet)
+
+if [[ -f $ROOT/pass-token.cred ]]; then
+  read -rsp "Proton Pass agent token (Enter keeps the sealed one): " token
+else
+  read -rsp "Proton Pass agent token: " token
+fi
+echo
+if [[ -n $token ]]; then
+  printf %s "$token" | systemd-creds encrypt --user --name=pass-token - "$ROOT/pass-token.cred.new"
+  chmod 600 "$ROOT/pass-token.cred.new"
+  mv "$ROOT/pass-token.cred.new" "$ROOT/pass-token.cred"
+elif [[ ! -f $ROOT/pass-token.cred ]]; then
+  echo "No token given. Nothing changed." >&2
+  exit 1
+fi
+unset token
+
+install -m 755 "$here/deploy/data-unlock" "$HOME/.local/bin/imladris-data-unlock"
+units=$HOME/.config/systemd/user
+install -m 644 "$here/deploy/imladris-data.service" "$here/deploy/imladris.service" "$units/"
+printf 'IMLADRIS_HOST=%s\nIMLADRIS_PORT=8765\n' "$(tailscale ip -4)" > "$ROOT/imladris.env"
+systemctl --user daemon-reload
+
+if [[ ! -d $ROOT/data.crypt ]]; then
+  echo "Creating the encrypted data folder $ROOT/data.crypt."
+  work=$(mktemp -d "/run/user/$(id -u)/imladris-init.XXXXXX")
+  trap 'mountpoint -q "$ROOT/data" && fusermount3 -u "$ROOT/data"; rm -rf "$work"' EXIT
+  mkdir -m 700 "$work/credentials" "$work/runtime"
+  systemd-creds decrypt --user --name=pass-token "$ROOT/pass-token.cred" "$work/credentials/pass-token"
+  CREDENTIALS_DIRECTORY=$work/credentials RUNTIME_DIRECTORY=$work/runtime IMLADRIS_INIT=1 \
+    "$HOME/.local/bin/imladris-data-unlock"
+  fusermount3 -u "$ROOT/data"
+  rm -rf "$work"
+  trap - EXIT
+fi
+
+systemctl --user enable -q imladris.service
+systemctl --user restart imladris-data.service
+mountpoint -q "$ROOT/data" || { echo "The data folder did not mount; see journalctl --user -u imladris-data.service." >&2; exit 1; }
+
+imladris=$here/.venv/bin/imladris
+tokens=$ROOT/data/tokens.json
+if [[ ! -s $tokens ]] || [[ $(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$tokens") == 0 ]]; then
+  systemctl --user stop imladris.service
+  echo "Imladris has no clients yet, so it is not started. Create a token for each client, then run this again:"
+  echo "  $imladris token-add <client> --access read|write|read,write --tokens $tokens"
+  exit 0
+fi
+systemctl --user restart imladris.service
+sleep 3
+systemctl --user is-active -q imladris.service ||
+  { echo "Imladris did not start; see journalctl --user -u imladris.service." >&2; exit 1; }
+echo "Imladris listens on http://$(tailscale ip -4):8765/mcp"
