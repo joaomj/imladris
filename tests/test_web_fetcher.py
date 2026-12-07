@@ -23,6 +23,9 @@ class FakeExa:
         urls = json.loads(request.body or "{}")["urls"]
         self.requested.append(urls)
         results = [{"id": u, "url": u, **self.pages[u]} for u in urls if u in self.pages]
+        for result in results:
+            if result["url"].endswith(".pdf"):
+                result["id"] = "https://exa.ai/library/publication/1"
         statuses = [
             {"id": u, "status": "success"}
             if u in self.pages
@@ -95,11 +98,14 @@ def test_title_only_pages_get_their_text_once(
         "text": "Body of A",
         "publishedDate": "2026-11-20T00:00:00.000Z",
     }
+    save(served, "https://c.example/paper.pdf")
+    exa.pages["https://c.example/paper.pdf"] = {"text": "Body of the paper"}
 
     result = run(exa, capsys)
 
-    assert exa.requested == [["https://a.example/"]]
-    assert (result["pending"], result["added"], result["failed"]) == (1, 1, {})
+    assert exa.requested == [["https://a.example/", "https://c.example/paper.pdf"]]
+    assert (result["pending"], result["added"], result["failed"]) == (2, 2, {})
+    assert latest(served)["https://c.example/paper.pdf"]["text"] == "Body of the paper"
     page = latest(served)["https://a.example/"]
     assert page["text"] == "Body of A"
     assert page["at"] == "2026-11-20T00:00:00.000Z"

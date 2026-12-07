@@ -49,7 +49,15 @@ def fetch(exa: requests.Session, imladris: Imladris, limit: int | None = None) -
             raise FetchError(f"Exa answered {response.status_code}: {response.text[:300]}")
         answer = response.json()
         cost += (answer.get("costDollars") or {}).get("total", 0)
-        texts = {r["id"]: r for r in answer.get("results") or [] if (r.get("text") or "").strip()}
+        # A result's ID is usually the requested URL; for a paper it can be Exa's own record,
+        # and then `url` holds the requested URL.
+        texts = {
+            key: r
+            for r in answer.get("results") or []
+            if (r.get("text") or "").strip()
+            for key in [r["id"] if r["id"] in batch else r.get("url")]
+            if key in batch
+        }
         for status in answer.get("statuses") or []:
             if status["id"] not in texts:
                 failed[status["id"]] = (status.get("error") or {}).get("tag", "no text")
