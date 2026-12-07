@@ -9,16 +9,10 @@ from __future__ import annotations
 import gzip
 import json
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-
-import anyio
-import httpx2
-from mcp import Client
-from mcp.client.streamable_http import streamable_http_client
 
 from .db import Database
 from .paths import resolve_stored_path
@@ -30,13 +24,6 @@ POST_KINDS = (
     "bookmark-probe-page",
     "bookmark-probe-post",
 )
-BATCH_ITEMS = 50
-# Imladris refuses request bodies over 4 MB; one post with its raw object can pass 700 KB.
-BATCH_BYTES = 2_000_000
-
-
-class ImladrisError(RuntimeError):
-    """Imladris refused a batch or could not be reached."""
 
 
 @dataclass
@@ -207,52 +194,3 @@ def _paper_text(path: Path) -> str:
     for section in (".//article-meta/title-group", ".//article-meta/abstract", ".//body"):
         parts.extend(" ".join(" ".join(e.itertext()).split()) for e in root.iterfind(section))
     return "\n\n".join(part for part in parts if part)
-
-
-def append(url: str, token: str, items: list[dict[str, Any]]) -> tuple[int, int]:
-    """Send items to Imladris in batches and return how many it added and skipped."""
-
-    async def refused(response: httpx2.Response) -> None:
-        # The MCP client reports a refused token only as a generic error, so it is caught here.
-        if response.status_code in (401, 403):
-            raise ImladrisError(f"Imladris refused the token (HTTP {response.status_code})")
-
-    async def run() -> tuple[int, int]:
-        added = skipped = 0
-        async with (
-            httpx2.AsyncClient(
-                headers={"Authorization": f"Bearer {token}"},
-                event_hooks={"response": [refused]},
-            ) as http,
-            Client(streamable_http_client(url, http_client=http)) as client,
-        ):
-            for batch in _batches(items):
-                result = await client.call_tool("append", {"items": batch})
-                if result.is_error:
-                    message = " ".join(getattr(block, "text", "") for block in result.content)
-                    raise ImladrisError(f"Imladris refused a batch: {message}")
-                added += result.structured_content["added"]
-                skipped += result.structured_content["skipped"]
-        return added, skipped
-
-    try:
-        return anyio.run(run)
-    except* ImladrisError as group:
-        raise group.exceptions[0] from None
-    except* httpx2.HTTPError as group:
-        raise ImladrisError(f"could not reach Imladris at {url}: {group.exceptions[0]}") from None
-
-
-def _batches(items: list[dict[str, Any]]) -> Iterable[list[dict[str, Any]]]:
-    """Yield batches of at most BATCH_ITEMS items and, unless one item is larger, BATCH_BYTES."""
-    batch: list[dict[str, Any]] = []
-    size = 0
-    for item in items:
-        item_size = len(json.dumps(item, ensure_ascii=False).encode())
-        if batch and (len(batch) == BATCH_ITEMS or size + item_size > BATCH_BYTES):
-            yield batch
-            batch, size = [], 0
-        batch.append(item)
-        size += item_size
-    if batch:
-        yield batch

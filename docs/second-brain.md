@@ -50,9 +50,8 @@ points the same way:
 | --- | --- | --- | --- |
 | The owner's messages to Finrod, including transcribed voice notes | `me` | Finrod | home server |
 | Finrod's answers | `finrod` | Finrod | home server |
-| Bookmarked X posts | `other` | X collector | any |
-| Saved web pages (Brave Reading List) | `other` | Brave collector | Mac mini, where Brave runs |
-| Research papers, HTML or PDF | `other` | Full-text fetcher | any |
+| Bookmarked X posts | `other` | X collector | home server |
+| Saved web pages (Brave Reading List) | `other` | Brave extension, then the web fetcher | Brave on the Mac mini, then the home server |
 
 On 6 December 2026 the archive held 637 posts in 14 folders and 60 saved
 pages, about 2.2 million characters of text.
@@ -159,12 +158,13 @@ Adds a batch of items.
 | Client | Reads | Writes |
 | --- | --- | --- |
 | Finrod | yes | yes: each message after it is committed |
-| X collector | no | yes |
-| Brave collector | no | yes |
-| Full-text fetcher | yes: which saved pages lack full text | yes |
-| Weekly digest | yes | no |
+| X collector | yes: which posts are stored | yes |
+| Brave extension | no | yes |
+| Web fetcher | yes: which saved pages have no text | yes |
 | Coding agents | yes | no |
 
+- A collector asks Imladris what it already holds instead of keeping a
+  local copy, so collectors keep no database of their own.
 - Each client has its own bearer token, stored in Proton Pass, with read
   access, write access, or both. One client can be revoked alone.
 - On start, Finrod sends the messages that Imladris lacks. Because `append`
@@ -193,8 +193,31 @@ but text written to bait AI agents does appear in public posts.
   messages do not move in before the folder is encrypted.
 - Imladris runs as a systemd user unit and listens only on the tailnet
   address.
-- The Brave collector stays on the Mac mini, because it needs the Brave
-  profile, and sends its items over the tailnet.
+- The X collector and the web fetcher run on the home server as systemd
+  timers, separate from the server. Imladris itself never contacts the
+  internet and holds no outside API keys.
+- On the Mac mini, only the Brave extension remains.
+
+## Collectors
+
+The collectors live in this repository, next to the server, so a change to
+the tools and the collectors that use them is tested together.
+
+- **X collector**, daily. It reads the newest bookmark pages until a page
+  holds only posts that Imladris already stores, then reads the bookmark
+  folders, which become `labels`. It requests `conversation_id`, which
+  becomes `thread`. A run with nothing new makes 2 requests to X. Its local
+  state is the X OAuth token and a block list.
+- **Brave extension**, daily. It sends every Reading List entry to `append`
+  with its URL, its title as the text, and the time Brave saved it. It sends
+  the whole list each time, so a day that fails is covered the next day. It
+  runs only while desktop Brave is open; entries saved on a phone arrive
+  through Brave Sync. Bookmarks are not collected.
+- **Web fetcher**, daily. It asks Imladris which saved pages have only their
+  title as text, gets their text from Exa, and appends it as a new version
+  of the item. X and Reddit links are not fetched. Exa sees each saved URL.
+
+The weekly digest and its Telegram delivery are cancelled.
 
 ## Migration
 
@@ -204,15 +227,16 @@ Each step ends with a check.
    show that `append` run twice stores one row, that `sql` refuses every
    write, and that the limits hold.
 2. **The archive moves in:** a one-time job appends today's posts and saved
-   pages, with their payloads from Bronze in `raw`. Then the collectors write
-   through `append`, and Bronze and Silver are retired: `raw` keeps the
-   payloads, so a second copy is not needed. Collectors keep only their own
-   state, such as sync cursors.
-   Check: the counts match Silver before it is retired.
-3. **Finrod writes:** a one-time job appends Finrod's existing history, and
+   pages, with their payloads from Bronze in `raw`. Check: the counts match
+   Silver. Done on 6 December 2026: 635 posts, 60 pages, and 1 paper.
+3. **The collectors:** the X collector, the Brave extension, and the web
+   fetcher, in that order. Then the old collectors, Bronze, and Silver are
+   removed; media in Bronze is deleted, and the backup keeps a copy. Check
+   for each: a new item reaches Imladris, and a second run adds nothing.
+4. **Finrod writes:** a one-time job appends Finrod's existing history, and
    Finrod then appends each new message. Check: the counts match Finrod's
    log.
-4. **Finrod reads:** Finrod's memory tools become `sql` on Imladris, and its
+5. **Finrod reads:** Finrod's memory tools become `sql` on Imladris, and its
    own search index goes. Check: Finrod's memory eval runs through Imladris,
    and implicit recall is at least today's 0.37, aiming at the replay's
    0.66. The chat model now writes the SQL, so this check is a paid run.

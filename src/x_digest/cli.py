@@ -11,6 +11,8 @@ from typing import Any
 from pydantic import ValidationError
 from requests import RequestException
 
+from imladris.client import Imladris, ImladrisError
+
 from . import imladris_migrate
 from .auth import AuthError, TokenStore, authorization_url, exchange_callback
 from .brave import BraveExportError
@@ -20,7 +22,6 @@ from .digest import DigestBuilder, DigestStore
 from .digest_service import DigestContext, DigestOptions, DigestService
 from .gold import GoldStore
 from .health import HealthCheck, render_alert
-from .imladris_migrate import ImladrisError
 from .lock import LockAlreadyHeld, ProcessLock
 from .logging_setup import JsonlLogger
 from .markdown import MarkdownWriter
@@ -260,8 +261,8 @@ def _handle_imladris_migrate(_args: argparse.Namespace, settings: Any, correlati
         ("saved", imladris_migrate.collect_saved),
     ):
         collected = collect(database, settings.vault_path)
-        added, skipped = imladris_migrate.append(
-            settings.imladris_url, settings.imladris_token, collected.items
+        added, skipped = Imladris(settings.imladris_url, settings.imladris_token).append(
+            collected.items
         )
         report[name] = {
             "sent": len(collected.items),
