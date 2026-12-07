@@ -66,7 +66,7 @@ CREATE TABLE items (
     source_id TEXT NOT NULL,   -- the source's own ID: message number, post ID, or URL
     author    TEXT NOT NULL CHECK (author IN ('me', 'finrod', 'other')),
     at        TEXT NOT NULL,   -- when it was said or published, ISO 8601 UTC
-    seen_at   TEXT NOT NULL,   -- when Imladris received it
+    seen_at   TEXT NOT NULL,   -- when the owner saved or received it
     thread    TEXT,            -- the conversation, X thread, or paper it belongs to
     labels    TEXT NOT NULL DEFAULT '[]',  -- JSON array, such as X folder names
     title     TEXT,
@@ -90,9 +90,11 @@ Rules:
 - **Rows are never updated.** A changed item, such as an edited post or a
   post moved to another folder, is a new row. `latest` shows the newest one.
 - **Times say what they measure.** `at` is when the item was said or
-  published. `seen_at` is when Imladris received it. X does not report when
-  a post was bookmarked, so for bookmarks `seen_at` is the closest known
-  time, and a weekly sync can make it up to a week late.
+  published. `seen_at` is when the owner saved or received it: the client
+  sends it when the source records it, and otherwise it is the time of the
+  `append`. Brave records when a page was saved, so a saved page carries
+  that time. X does not report when a post was bookmarked, so for bookmarks
+  `seen_at` is when the collector first saw the post, up to a week late.
 - **The trigram tokenizer** matches any three characters in a row. It finds
   Chinese text, which has no spaces between words, and word endings such as
   `filho` in `filhos`, and it ignores accents. Queries need at least three
@@ -128,7 +130,8 @@ Runs one read-only SQL statement and returns its rows.
 
 - **Read-only is enforced in code.** The read connection opens the file in
   read-only mode with `PRAGMA query_only = ON`. An SQLite authorizer allows
-  only reads and denies `ATTACH`.
+  only reads and denies `ATTACH`. It allows the few pragmas that only report,
+  such as `data_version`, which FTS5 runs on every search.
 - **Limits.** A query stops after 5 seconds. A result keeps at most 200 rows
   and 20,000 characters, and says when it was cut. These are first values;
   the memory eval tunes them.
