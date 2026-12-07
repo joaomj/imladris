@@ -169,7 +169,7 @@ def collect(
     """
     me = x.get("/2/users/me")["data"]["id"]
     folders = {
-        f["id"]: f["name"] for f in x.get(f"/2/users/{me}/bookmark_folders").get("data") or []
+        f["id"]: f["name"] for f in x.get(f"/2/users/{me}/bookmarks/folders").get("data") or []
     }
     excluded = [
         fid

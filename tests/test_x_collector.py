@@ -56,7 +56,7 @@ class FakeX:
             }
         elif url.path == "/2/users/me":
             payload = {"data": {"id": "owner"}}
-        elif url.path == "/2/users/owner/bookmark_folders":
+        elif url.path == "/2/users/owner/bookmarks/folders":
             payload = {
                 "data": [{"id": fid, "name": name} for fid, (name, _) in self.folders.items()]
             }
