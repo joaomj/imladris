@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Install or update the X collector on the home server, after deploy/setup. Safe to run again.
+#
+# Usage: deploy/x-setup <excluded folder name, or "">
+# Reads two lines on stdin: the X app's client ID, then its client secret. The secret is sealed to this
+# machine. The collector's Imladris token is created by the owner and sealed with one command, printed below
+# when it is missing. The timer is installed but enabled only with --enable-timer.
+set -euo pipefail
+
+ROOT=$HOME/.local/share/imladris
+STATE=$HOME/.local/state/imladris-x
+here=$(cd "$(dirname "$0")/.." && pwd)
+[[ $here == "$ROOT/src" ]] || { echo "Run this from $ROOT/src/deploy, not from $here." >&2; exit 1; }
+[[ $# -ge 1 ]] || { echo "Usage: $0 <excluded folder name, or \"\"> [--enable-timer]" >&2; exit 1; }
+excluded=$1
+enable=${2:-}
+
+read -r client_id; read -r client_secret
+[[ -n $client_id && -n $client_secret ]] || { echo "Give the client ID and secret on stdin, one per line." >&2; exit 1; }
+mkdir -p -m 700 "$STATE"
+printf %s "$client_secret" | systemd-creds encrypt --user --name=x-client-secret - "$ROOT/x-client-secret.cred"
+chmod 600 "$ROOT/x-client-secret.cred"
+unset client_secret
+umask 077
+printf 'X_CLIENT_ID=%s\nX_EXCLUDED_FOLDER=%s\nIMLADRIS_URL=http://%s:8765/mcp\n' \
+  "$client_id" "$excluded" "$(tailscale ip -4)" > "$STATE/env"
+
+mkdir -p "$HOME/.config/systemd/user"
+install -m 644 "$here/deploy/imladris-x.service" "$here/deploy/imladris-x.timer" "$HOME/.config/systemd/user/"
+systemctl --user daemon-reload
+if [[ ! -f $ROOT/x-imladris-token.cred ]]; then
+  echo "The collector has no Imladris token yet. Create and seal it, without showing it, with:"
+  echo "  $here/.venv/bin/imladris token-add x-collector --access read,write --tokens $ROOT/data/tokens.json |"
+  echo "    systemd-creds encrypt --user --name=imladris-token - $ROOT/x-imladris-token.cred"
+fi
+[[ -f $STATE/oauth2.json ]] || echo "No X token in $STATE/oauth2.json yet: the collector fails until one is there."
+if [[ $enable == --enable-timer ]]; then
+  systemctl --user enable --now imladris-x.timer
+  systemctl --user list-timers imladris-x.timer --no-pager
+fi

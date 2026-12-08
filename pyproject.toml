@@ -1,28 +1,26 @@
 [project]
-name = "x-digest"
-version = "0.2.1"
-description = "Local, private archive of X bookmarks and the Brave Reading List"
+name = "imladris"
+version = "0.3.0"
+description = "A private second brain: one SQLite store behind an MCP server, and its collectors"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "keyring>=25.7.0",
-    "oauthlib>=3.3.1",
-    "pydantic-settings>=2.14.2",
+    "mcp>=2.3.0",
     "requests>=2.34.2",
     "xdk>=0.10.0",
 ]
 
-[project.optional-dependencies]
-backup = [
-    "google-cloud-storage>=2.10.0",
-]
-
 [project.scripts]
-x-digest = "x_digest.cli:main"
+imladris = "imladris.server:main"
+imladris-x = "imladris.x_collector:main"
+imladris-web = "imladris.web_fetcher:main"
 
 [build-system]
 requires = ["uv_build>=0.8.0,<0.9.0"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "imladris"
 
 [tool.ruff]
 line-length = 100

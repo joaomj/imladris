@@ -1,0 +1,16 @@
+[Unit]
+Description=Imladris's encrypted data folder
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# pass-cli lives in ~/.local/bin, which the user manager's PATH leaves out.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# imladris-data-unlock reads the passphrase from Proton Pass with the agent token, which is sealed to this machine, and
+# starts gocryptfs, which forks into the background once the folder is mounted.
+Type=forking
+RuntimeDirectory=imladris
+RuntimeDirectoryMode=0700
+LoadCredentialEncrypted=pass-token:%h/.local/share/imladris/pass-token.cred
+ExecStart=%h/.local/bin/imladris-data-unlock
+ExecStop=/usr/bin/fusermount3 -u %h/.local/share/imladris/data

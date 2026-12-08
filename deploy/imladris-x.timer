@@ -1,0 +1,11 @@
+[Unit]
+Description=Collect X bookmarks into Imladris every day
+
+[Timer]
+OnCalendar=*-*-* 06:00:00
+RandomizedDelaySec=30min
+# A day missed while the server was off runs at the next boot.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

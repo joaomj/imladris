@@ -1,0 +1,16 @@
+[Unit]
+Description=Imladris MCP server
+# The store is in the mount that imladris-data.service holds; Imladris stops with it.
+BindsTo=imladris-data.service
+After=imladris-data.service
+
+[Service]
+# IMLADRIS_HOST is the tailnet address, written by deploy/setup.
+EnvironmentFile=%h/.local/share/imladris/imladris.env
+ExecStart=%h/.local/share/imladris/src/.venv/bin/imladris serve --db %h/.local/share/imladris/data/imladris.sqlite --tokens %h/.local/share/imladris/data/tokens.json --host ${IMLADRIS_HOST} --port ${IMLADRIS_PORT}
+# At boot the tailnet address can appear after Imladris starts, so a failed start is retried.
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
