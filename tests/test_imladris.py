@@ -223,6 +223,13 @@ def test_a_long_query_stops_at_the_time_limit(
     assert time.monotonic() - started < 10 * imladris_store.QUERY_SECONDS
 
 
+def test_a_query_cannot_build_a_value_past_the_size_limit(tmp_path: Path) -> None:
+    store = Store(tmp_path / "db.sqlite")
+
+    with pytest.raises(QueryError, match="too big"):
+        store.query(f"SELECT hex(zeroblob({imladris_store.MAX_VALUE_BYTES}))")
+
+
 def test_sql_description_carries_the_schema() -> None:
     assert imladris_store.SCHEMA in imladris_server.SQL_DESCRIPTION
     assert "CREATE TRIGGER" not in imladris_server.SQL_DESCRIPTION

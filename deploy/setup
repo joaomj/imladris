@@ -35,6 +35,7 @@ unset token
 
 install -m 755 "$here/deploy/data-unlock" "$HOME/.local/bin/imladris-data-unlock"
 units=$HOME/.config/systemd/user
+mkdir -p "$units"
 install -m 644 "$here/deploy/imladris-data.service" "$here/deploy/imladris.service" "$units/"
 printf 'IMLADRIS_HOST=%s\nIMLADRIS_PORT=8765\n' "$(tailscale ip -4)" > "$ROOT/imladris.env"
 systemctl --user daemon-reload

@@ -25,6 +25,7 @@ umask 077
 printf 'X_CLIENT_ID=%s\nX_EXCLUDED_FOLDER=%s\nIMLADRIS_URL=http://%s:8765/mcp\n' \
   "$client_id" "$excluded" "$(tailscale ip -4)" > "$STATE/env"
 
+mkdir -p "$HOME/.config/systemd/user"
 install -m 644 "$here/deploy/imladris-x.service" "$here/deploy/imladris-x.timer" "$HOME/.config/systemd/user/"
 systemctl --user daemon-reload
 if [[ ! -f $ROOT/x-imladris-token.cred ]]; then

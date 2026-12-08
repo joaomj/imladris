@@ -54,6 +54,10 @@ END;
 QUERY_SECONDS = 5.0
 MAX_ROWS = 200
 MAX_CHARS = 20_000
+# The largest string or blob a query may read or build. It caps what one query can
+# allocate before the result is cut to MAX_CHARS, so it must stay above the largest
+# stored value: SQLite refuses to pass a longer stored value to any function.
+MAX_VALUE_BYTES = 32_000_000
 
 
 def _utc_iso(value: str) -> str:
@@ -165,6 +169,7 @@ class Store:
         connection = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True)
         try:
             connection.execute("PRAGMA query_only = ON")
+            connection.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES)
             connection.set_authorizer(_allow_reads)
             deadline = time.monotonic() + QUERY_SECONDS
             connection.set_progress_handler(lambda: time.monotonic() > deadline, 10_000)
