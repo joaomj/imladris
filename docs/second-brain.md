@@ -214,7 +214,10 @@ the tools and the collectors that use them is tested together.
   and the time Brave saved it. It sends only pages saved after the newest
   page it sent: a page sent again with only its title would become the
   latest version and hide the text the web fetcher added. A failed send is
-  retried when Brave starts and once a day. It runs only while desktop
+  retried when Brave starts and once a day. Each of these runs calls
+  `append`, with no pages when none are new, so the server's request log
+  shows every day the extension ran. The options page shows the last run
+  and its result, and the toolbar badge shows `!` while it failed. It runs only while desktop
   Brave is open; entries saved on a phone arrive through Brave Sync.
   Bookmarks are not collected. To install it, create a write-only token
   (`imladris token-add brave --access write`), load `extension/` with Load

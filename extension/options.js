@@ -1,5 +1,19 @@
 const form = document.getElementById("form");
 const status = document.getElementById("status");
+const lastRun = document.getElementById("last-run");
+
+function showLastRun(run) {
+  if (!run) {
+    return;
+  }
+  const outcome = run.error
+    ? `failed: ${run.error}`
+    : `sent ${run.sent} pages; Imladris added ${run.added} and skipped ${run.skipped}`;
+  lastRun.textContent = `${run.at} (${run.trigger}): ${outcome}`;
+}
+
+chrome.storage.local.get("lastRun").then(({ lastRun }) => showLastRun(lastRun));
+chrome.storage.onChanged.addListener((changes) => showLastRun(changes.lastRun?.newValue));
 
 chrome.storage.local.get(["url", "token", "sentThrough"]).then(({ url, token, sentThrough }) => {
   form.url.value = url ?? "";
@@ -22,5 +36,5 @@ form.addEventListener("submit", async (event) => {
   }
   await chrome.storage.local.set({ url: url.href, token: form.token.value.trim(), sentThrough: since });
   await chrome.runtime.sendMessage("settings-saved");
-  status.textContent = "Saved. Check the service worker's console for the result.";
+  status.textContent = "Saved. The result appears under Last run.";
 });

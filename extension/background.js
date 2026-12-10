@@ -1,5 +1,8 @@
 // Send pages saved to the reading list to Imladris whenever the list changes,
 // when Brave starts, and once a day, so a failed send is retried.
+// Every attempt calls Imladris, even with no pages, so the server's log shows
+// each day the extension ran. The last attempt is kept in `lastRun` for the
+// options page, and the toolbar badge shows "!" while it is a failure.
 // Only pages saved after `sentThrough` are sent: sending a page again with only
 // its title would make that row the latest version and hide its fetched text.
 const DAILY = "daily-send";
@@ -53,19 +56,31 @@ async function sendNew() {
     throw new Error("Imladris is not set up; open the extension's options");
   }
   const entries = (await chrome.readingList.query({})).filter((e) => e.creationTime > sentThrough);
-  if (entries.length === 0) {
-    return;
-  }
   const result = await append(url, token, entries.map(item));
-  await chrome.storage.local.set({
-    sentThrough: Math.max(...entries.map((e) => e.creationTime)),
-  });
-  console.log(`Imladris added ${result.added} pages and skipped ${result.skipped}`);
+  if (entries.length > 0) {
+    await chrome.storage.local.set({
+      sentThrough: Math.max(...entries.map((e) => e.creationTime)),
+    });
+  }
+  return { sent: entries.length, ...result };
+}
+
+async function record(trigger, outcome) {
+  const lastRun = { at: new Date().toISOString(), trigger, ...outcome };
+  await chrome.storage.local.set({ lastRun });
+  await chrome.action.setBadgeText({ text: outcome.error ? "!" : "" });
+  await chrome.action.setBadgeBackgroundColor({ color: "#c00" });
 }
 
 // Serialize sends so two never read the same `sentThrough`.
-function sendSoon() {
-  pending = pending.then(sendNew).catch((error) => console.error(error));
+function sendSoon(trigger) {
+  pending = pending
+    .then(sendNew)
+    .then(
+      (result) => record(trigger, result),
+      (error) => record(trigger, { error: String(error.message ?? error) }),
+    )
+    .catch((error) => console.error(error));
 }
 
 // Alarms may not survive a browser restart, so recreate a missing one.
@@ -75,16 +90,18 @@ async function ensureDailyAlarm() {
   }
 }
 
-for (const event of [chrome.runtime.onInstalled, chrome.runtime.onStartup]) {
-  event.addListener(() => {
-    ensureDailyAlarm();
-    sendSoon();
-  });
-}
-chrome.alarms.onAlarm.addListener(sendSoon);
-chrome.readingList.onEntryAdded.addListener(sendSoon);
+chrome.runtime.onInstalled.addListener(() => {
+  ensureDailyAlarm();
+  sendSoon("install");
+});
+chrome.runtime.onStartup.addListener(() => {
+  ensureDailyAlarm();
+  sendSoon("startup");
+});
+chrome.alarms.onAlarm.addListener(() => sendSoon("daily"));
+chrome.readingList.onEntryAdded.addListener(() => sendSoon("page saved"));
 chrome.runtime.onMessage.addListener((message) => {
   if (message === "settings-saved") {
-    sendSoon();
+    sendSoon("settings saved");
   }
 });
