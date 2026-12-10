@@ -10,12 +10,13 @@ globalThis.chrome = {
   readingList: { query: async () => list, onEntryAdded: ev("added") },
   alarms: { get: async () => null, create: async () => {}, onAlarm: ev("alarm") },
   runtime: { onInstalled: ev("installed"), onStartup: ev("startup"), onMessage: ev("message") },
+  action: { setBadgeText: async ({ text }) => (badge = text), setBadgeBackgroundColor: async () => {} },
 };
+let badge = "";
 const errors = [];
 console.error = (e) => errors.push(String(e));
-console.log = ((log) => (...a) => !String(a[0]).startsWith("Imladris added") && log(...a))(console.log);
 eval(fs.readFileSync(process.argv[2], "utf8") + "\nglobalThis.flush = () => pending;");
-const step = async (name, fire) => { fire(); await flush(); console.log(name, JSON.stringify({ sentThrough: storage.sentThrough, errors: errors.splice(0) })); };
+const step = async (name, fire) => { fire(); await flush(); const { at, ...run } = storage.lastRun; console.log(name, JSON.stringify({ sentThrough: storage.sentThrough, run, badge, errors: errors.splice(0) })); };
 const t = (s) => Date.parse(s);
 list = [
   { url: "https://old.example/", title: "Old", creationTime: t("2026-12-01T00:00:00Z"), lastUpdateTime: 0, hasBeenRead: false },

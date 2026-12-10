@@ -68,6 +68,16 @@ The server needs `gocryptfs`, `pass-cli`, `systemd-creds`, `uv`, and
    of the newest page Imladris holds. The extension sends only pages saved
    after that time.
 
+To check the extension, open its options page, which shows the last run and
+its result, or read the server's log:
+
+```bash
+journalctl --user -u imladris | grep '"client": "brave"'
+```
+
+The extension calls Imladris when Brave starts, once a day, and when a page
+is saved, even when there is nothing new to send.
+
 ## Develop
 
 ```bash
