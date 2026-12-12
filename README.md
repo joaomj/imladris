@@ -52,6 +52,26 @@ The server needs `gocryptfs`, `pass-cli`, `systemd-creds`, `uv`, and
    systemctl --user enable --now imladris-web.timer
    ```
 
+## Back up
+
+Each day at 04:45, `imladris-backup.timer` copies the encrypted data folder
+to `gs://<bucket>/daily/imladris-data-<time>.tar.gz` and checks that the copy
+opens. Imladris stops for the few seconds the copy takes. To turn it on, name
+the bucket, then run `deploy/setup` again:
+
+```bash
+echo IMLADRIS_BACKUP_BUCKET=gs://<bucket> > ~/.local/share/imladris/backup.env
+```
+
+The server's `gcloud` login uploads. A failed backup sends a notice to
+Finrod, which delivers it to Element.
+
+To restore, stop `imladris.service` and `imladris-data.service`, move
+`~/.local/share/imladris/data.crypt` aside, extract a copy into
+`~/.local/share/imladris/`, and start `imladris-data.service` and
+`imladris.service`. The copy opens with the passphrase in the Proton Pass
+item `imladris-encryption-key`, or with its offline copy.
+
 ## Tokens
 
 Each token has a read scope and a list of what it may write; see

@@ -1,0 +1,17 @@
+[Unit]
+Description=Back up Imladris's encrypted data to Cloud Storage
+# After imladris.service: a backup that catches up at boot waits for the server's start to finish, then stops it.
+After=imladris-data.service imladris.service network-online.target
+Requires=imladris-data.service
+OnFailure=imladris-backup-failed.service
+
+[Service]
+Type=oneshot
+# pass-cli lives in ~/.local/bin, which the user manager's PATH leaves out.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# IMLADRIS_BACKUP_BUCKET, the gs:// bucket; deploy/setup leaves this file alone.
+EnvironmentFile=%h/.local/share/imladris/backup.env
+RuntimeDirectory=imladris-backup
+RuntimeDirectoryMode=0700
+LoadCredentialEncrypted=pass-token:%h/.local/share/imladris/pass-token.cred
+ExecStart=%h/.local/share/imladris/src/deploy/data-backup

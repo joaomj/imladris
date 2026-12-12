@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Write one field of a Proton Pass item to a file only this user can read. It logs in with the agent token, which the
+# calling unit loads as the credential pass-token, keeps the throwaway session in the unit's runtime folder, and logs out.
+# Usage: imladris-pass-read <item> <field> <file> <reason>
+set -euo pipefail
+item=$1 field=$2 out=$3
+export PROTON_PASS_AGENT_REASON=$4
+# The server has no keyring, so the session key comes from here.
+export PROTON_PASS_SESSION_DIR=$RUNTIME_DIRECTORY/pass
+PROTON_PASS_ENCRYPTION_KEY=$(head -c 32 /dev/urandom | base64)
+export PROTON_PASS_ENCRYPTION_KEY PROTON_PASS_KEY_PROVIDER=env
+# At boot the network can come up after the unit starts, so the login is retried for 2 minutes.
+for attempt in {1..12}; do
+  PROTON_PASS_PERSONAL_ACCESS_TOKEN=$(cat "$CREDENTIALS_DIRECTORY/pass-token") pass-cli login >/dev/null && break
+  (( attempt < 12 )) || { echo "Proton Pass login failed for 2 minutes. If the network is up, renew the agent token and run deploy/setup with it." >&2; exit 1; }
+  echo "Proton Pass login failed; trying again in 10 s." >&2
+  sleep 10
+done
+# The token sees only the items shared to it, so the item is found through its share, not through the vault.
+share=$(pass-cli share list --output json | python3 -c 'import json, sys; print(next(s["id"] for s in json.load(sys.stdin)["shares"] if s["name"] == sys.argv[1]))' "$item") ||
+  { echo "The agent token has no access to the Proton Pass item $item." >&2; exit 1; }
+umask 077
+pass-cli item view --share-id "$share" --item-title "$item" --field "$field" | tr -d '\n' > "$out"
+pass-cli logout >/dev/null || echo "Proton Pass logout failed; the session expires by itself in 2 hours." >&2
+[[ -s $out ]] || { echo "Proton Pass returned no $field in $item." >&2; exit 1; }

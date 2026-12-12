@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# imladris-backup-failed.service runs this when imladris-backup.service fails. It sends a notice to Finrod, which
+# delivers it to Element, so a failed backup does not go unseen. The failed run's last log line says why.
+set -euo pipefail
+
+run=${MONITOR_INVOCATION_ID:-manual-$(date +%s)}
+reason=$(journalctl --user _SYSTEMD_INVOCATION_ID="${MONITOR_INVOCATION_ID:-none}" -o cat 2>/dev/null | tail -n 1 || true)
+text="Imladris's daily backup failed on $(date '+%Y-%m-%d at %H:%M'): ${reason:-no detail in the log}. On the server, see journalctl --user -u imladris-backup.service."
+body=$(python3 -c 'import json, sys; print(json.dumps({"text": sys.argv[1], "requestId": sys.argv[2][:64]}))' "$text" "imladris-backup-failed-$run")
+
+# Finrod may be restarting, so the notice waits up to 10 minutes for it.
+for attempt in {1..60}; do
+  printf 'header = "Authorization: Bearer %s"\n' "$FINROD_GATEWAY_TOKEN" |
+    curl -fsS -K - -H 'content-type: application/json' -d "$body" "http://127.0.0.1:${FINROD_PORT:-8787}/api/notices" >/dev/null && exit 0
+  (( attempt < 60 )) && sleep 10
+done
+echo "Finrod did not take the backup failure notice for 10 minutes." >&2
+exit 1
