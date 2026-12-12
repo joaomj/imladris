@@ -1,6 +1,7 @@
 [Unit]
 Description=Back up Imladris's encrypted data to Cloud Storage
-After=imladris-data.service network-online.target
+# After imladris.service: a backup that catches up at boot waits for the server's start to finish, then stops it.
+After=imladris-data.service imladris.service network-online.target
 Requires=imladris-data.service
 OnFailure=imladris-backup-failed.service
 

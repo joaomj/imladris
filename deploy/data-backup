@@ -12,17 +12,31 @@ mountpoint -q "$ROOT/data" || { echo "The data folder is not mounted; start imla
 
 work=$(mktemp -d "$ROOT/.backup.XXXXXX")
 passphrase=$RUNTIME_DIRECTORY/passphrase
+restart=false
 cleanup() {
   mountpoint -q "$work/plain" 2>/dev/null && fusermount3 -u "$work/plain"
   rm -rf "$work" "$passphrase"
+  # A backup that fails or is stopped while it copies still starts the server it stopped. Without --no-block this
+  # start would wait for this unit's own stop, which systemd orders first.
+  if $restart; then systemctl --user start --no-block imladris.service; fi
 }
 trap cleanup EXIT
+trap 'exit 1' TERM INT HUP
 
 name=imladris-data-$(date -u +%Y%m%dT%H%M%SZ).tar.gz
-running=$(systemctl --user is-active imladris.service || true)
-[[ $running != active ]] || systemctl --user stop imladris.service
-tar -C "$ROOT" -czf "$work/$name" data.crypt || { [[ $running != active ]] || systemctl --user start imladris.service; exit 1; }
-[[ $running != active ]] || systemctl --user start imladris.service
+# Any state but stopped can write the databases, also a start in progress; the unit's After= lets one finish first.
+case $(systemctl --user is-active imladris.service || true) in
+  inactive | failed) ;;
+  *)
+    systemctl --user stop imladris.service
+    restart=true
+    ;;
+esac
+tar -C "$ROOT" -czf "$work/$name" data.crypt
+if $restart; then
+  systemctl --user start imladris.service
+  restart=false
+fi
 
 gcloud storage cp --no-clobber "$work/$name" "$BUCKET/daily/$name" --quiet
 gcloud storage cp "$BUCKET/daily/$name" "$work/check.tar.gz" --quiet
