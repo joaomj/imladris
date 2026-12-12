@@ -231,8 +231,14 @@ Imladris itself never contacts the internet, so it has no egress to guard.
 - Imladris runs as a systemd user unit and listens only on the tailnet
   address.
 - The X collector and the web fetcher run on the home server as systemd
-  timers, separate from the server. Imladris itself never contacts the
-  internet and holds no outside API keys.
+  timers, separate from the server. The Imladris server itself never
+  contacts the internet and holds no outside API keys.
+- A daily timer copies the encrypted folder to Cloud Storage, in the
+  bucket Finrod's backups use, and proves the copy opens: it downloads it,
+  mounts it read-only with the passphrase, and checks every database. Only
+  encrypted files leave the server. A restore needs the copy and the
+  passphrase, so the passphrase is also kept offline. A failed backup
+  reaches the owner in Element through Finrod.
 - On the Mac mini, only the Brave extension remains.
 
 ## Collectors

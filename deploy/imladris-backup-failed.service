@@ -1,0 +1,8 @@
+[Unit]
+Description=Tell the user in Element, through Finrod, that Imladris's backup failed
+
+[Service]
+Type=oneshot
+# FINROD_GATEWAY_TOKEN and FINROD_PORT, to send Finrod the notice.
+EnvironmentFile=%h/.local/share/finrod/finrod.env
+ExecStart=%h/.local/share/imladris/src/deploy/backup-failed

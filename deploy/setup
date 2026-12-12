@@ -34,9 +34,11 @@ fi
 unset token
 
 install -m 755 "$here/deploy/data-unlock" "$HOME/.local/bin/imladris-data-unlock"
+install -m 755 "$here/deploy/pass-read" "$HOME/.local/bin/imladris-pass-read"
 units=$HOME/.config/systemd/user
 mkdir -p "$units"
-install -m 644 "$here/deploy/imladris-data.service" "$here/deploy/imladris.service" "$units/"
+install -m 644 "$here/deploy/imladris-data.service" "$here/deploy/imladris.service" "$here/deploy/imladris-backup.service" \
+  "$here/deploy/imladris-backup.timer" "$here/deploy/imladris-backup-failed.service" "$units/"
 printf 'IMLADRIS_HOST=%s\nIMLADRIS_PORT=8765\n' "$(tailscale ip -4)" > "$ROOT/imladris.env"
 systemctl --user daemon-reload
 
@@ -70,3 +72,11 @@ sleep 3
 systemctl --user is-active -q imladris.service ||
   { echo "Imladris did not start; see journalctl --user -u imladris.service." >&2; exit 1; }
 echo "Imladris listens on http://$(tailscale ip -4):8765/mcp"
+
+if [[ -s $ROOT/backup.env ]]; then
+  systemctl --user enable -q --now imladris-backup.timer
+  echo "Imladris is backed up daily at 04:45; run one now with: systemctl --user start imladris-backup.service"
+else
+  echo "Imladris is not backed up. Name the bucket, then run this again:"
+  echo "  echo IMLADRIS_BACKUP_BUCKET=gs://<bucket> > $ROOT/backup.env"
+fi

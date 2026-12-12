@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# imladris-backup.service runs this once a day. It copies the encrypted data folder to Cloud Storage while Imladris is
+# stopped for a few seconds, so the SQLite files are consistent, then downloads the copy, mounts it read-only with the
+# passphrase from Proton Pass, and checks every database in it. Only encrypted files leave the server. Restoring needs
+# the copy and the passphrase: the copy holds gocryptfs.conf, the key the passphrase opens.
+set -euo pipefail
+
+ROOT=$HOME/.local/share/imladris
+BUCKET=${IMLADRIS_BACKUP_BUCKET:?Set IMLADRIS_BACKUP_BUCKET in ~/.local/share/imladris/backup.env to the gs:// bucket for backups.}
+
+mountpoint -q "$ROOT/data" || { echo "The data folder is not mounted; start imladris-data.service first." >&2; exit 1; }
+
+work=$(mktemp -d "$ROOT/.backup.XXXXXX")
+passphrase=$RUNTIME_DIRECTORY/passphrase
+cleanup() {
+  mountpoint -q "$work/plain" 2>/dev/null && fusermount3 -u "$work/plain"
+  rm -rf "$work" "$passphrase"
+}
+trap cleanup EXIT
+
+name=imladris-data-$(date -u +%Y%m%dT%H%M%SZ).tar.gz
+running=$(systemctl --user is-active imladris.service || true)
+[[ $running != active ]] || systemctl --user stop imladris.service
+tar -C "$ROOT" -czf "$work/$name" data.crypt || { [[ $running != active ]] || systemctl --user start imladris.service; exit 1; }
+[[ $running != active ]] || systemctl --user start imladris.service
+
+gcloud storage cp --no-clobber "$work/$name" "$BUCKET/daily/$name" --quiet
+gcloud storage cp "$BUCKET/daily/$name" "$work/check.tar.gz" --quiet
+cmp -s "$work/$name" "$work/check.tar.gz" || { echo "The downloaded copy of $name differs from the upload." >&2; exit 1; }
+
+mkdir "$work/restore" "$work/plain"
+tar -C "$work/restore" -xzf "$work/check.tar.gz"
+"$HOME/.local/bin/imladris-pass-read" imladris-encryption-key password "$passphrase" "Imladris's backup checks that its copy opens"
+gocryptfs -q -ro -passfile "$passphrase" "$work/restore/data.crypt" "$work/plain"
+rm -f "$passphrase"
+# immutable=1 reads the files as they are, since a read-only folder cannot hold SQLite's lock files.
+python3 - "$work/plain" <<'PY'
+import pathlib, sqlite3, sys
+root = pathlib.Path(sys.argv[1])
+databases = sorted(root.rglob("*.sqlite"))
+if not any(path.name == "imladris.sqlite" for path in databases) or not (root / "tokens.json").is_file():
+    sys.exit("The restored copy lacks imladris.sqlite or tokens.json.")
+for path in databases:
+    result = sqlite3.connect(f"{path.as_uri()}?mode=ro&immutable=1", uri=True).execute("PRAGMA integrity_check").fetchall()
+    if result != [("ok",)]:
+        sys.exit(f"The restored {path.name} fails its integrity check: {result[:3]}")
+items = sqlite3.connect(f"{(root / 'imladris.sqlite').as_uri()}?mode=ro&immutable=1", uri=True).execute("SELECT count(*) FROM items").fetchone()[0]
+print(f"Restore check passed: {len(databases)} databases are intact; imladris.sqlite holds {items} items.")
+PY
+echo "Backed up $BUCKET/daily/$name ($(stat -c %s "$work/$name") bytes)."
