@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS items (
     text      TEXT NOT NULL,
     raw       TEXT,            -- the source's payload as JSON
     sha256    TEXT NOT NULL,   -- of title, url, labels, and text
+    client    TEXT,            -- the token that wrote the row, set by the server
     UNIQUE (source, source_id, sha256)
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
@@ -50,6 +51,15 @@ CREATE TRIGGER IF NOT EXISTS items_fts_delete AFTER DELETE ON items BEGIN
     VALUES ('delete', old.id, old.title, old.text);
 END;
 """
+
+# Rows that a token with the `trusted` read scope sees. Everything else was written by
+# strangers, or by a model from their text.
+TRUSTED_AUTHORS = ("me", "finrod")
+READ_SCOPES = ("all", "trusted")
+_COLUMNS = (
+    "id, source, source_id, author, at, seen_at, thread, labels, title, url, text, raw, sha256,"
+    " client"
+)
 
 QUERY_SECONDS = 5.0
 MAX_ROWS = 200
@@ -114,20 +124,49 @@ class AppendResult:
 
 
 class Store:
-    """Holds the one write connection. Reads open their own read-only connection."""
+    """Holds the one write connection. Reads open their own read-only connection.
+
+    The trusted rows are copied to a second file, the replica that `trusted` reads open, so
+    such a read cannot reach other rows however its query is written. The replica is derived:
+    it is brought up to date at start and after each append, and deleting it rebuilds it.
+    """
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        self.trusted_path = path.with_name(f"{path.stem}-trusted{path.suffix}")
+        for file in (self.trusted_path, path):
+            connection = sqlite3.connect(file, isolation_level=None)
+            connection.execute("PRAGMA journal_mode = WAL")
+            connection.executescript(SCHEMA + _TRIGGERS)
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(items)")}
+            if "client" not in columns:
+                connection.execute("ALTER TABLE items ADD COLUMN client TEXT")
+            connection.close()
         self._write = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
-        self._write.execute("PRAGMA journal_mode = WAL")
         self._write.execute("PRAGMA busy_timeout = 5000")
-        self._write.executescript(SCHEMA + _TRIGGERS)
+        self._write.execute("ATTACH DATABASE ? AS trusted", (str(self.trusted_path),))
         self._lock = threading.Lock()
+        with self._lock:
+            self._copy_trusted()
+
+    def _copy_trusted(self) -> None:
+        """Copy the trusted rows the replica lacks, in one transaction; a repeat adds nothing."""
+        self._write.execute("BEGIN IMMEDIATE")
+        try:
+            self._write.execute(
+                f"INSERT INTO trusted.items ({_COLUMNS}) SELECT {_COLUMNS} FROM main.items"
+                f" WHERE author IN {TRUSTED_AUTHORS!r}"
+                " AND id > (SELECT coalesce(max(id), 0) FROM trusted.items) ORDER BY id"
+            )
+        except BaseException:
+            self._write.execute("ROLLBACK")
+            raise
+        self._write.execute("COMMIT")
 
     def close(self) -> None:
         self._write.close()
 
-    def append(self, items: list[Item]) -> AppendResult:
+    def append(self, items: list[Item], client: str | None = None) -> AppendResult:
         now = _format_utc(datetime.now(UTC))
         rows = [
             (
@@ -143,6 +182,7 @@ class Store:
                 item.text,
                 None if item.raw is None else json.dumps(item.raw, ensure_ascii=False),
                 item.sha256(),
+                client,
             )
             for item in items
         ]
@@ -153,8 +193,8 @@ class Store:
                 for row in rows:
                     cursor = self._write.execute(
                         "INSERT OR IGNORE INTO items (source, source_id, author, at, seen_at,"
-                        " thread, labels, title, url, text, raw, sha256)"
-                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        " thread, labels, title, url, text, raw, sha256, client)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         row,
                     )
                     added += cursor.rowcount
@@ -162,11 +202,18 @@ class Store:
                 self._write.execute("ROLLBACK")
                 raise
             self._write.execute("COMMIT")
+            # A crash before this copy leaves the replica behind until the next start.
+            self._copy_trusted()
         return AppendResult(added=added, skipped=len(rows) - added)
 
-    def query(self, sql: str, params: list[Any] | None = None) -> dict[str, Any]:
-        """Run one read-only statement and return its rows, cut to the limits."""
-        connection = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True)
+    def query(
+        self, sql: str, params: list[Any] | None = None, scope: str = "all"
+    ) -> dict[str, Any]:
+        """Run one read-only statement in `scope` and return its rows, cut to the limits."""
+        if scope not in READ_SCOPES:
+            raise ValueError(f"unknown read scope {scope!r}")
+        path = self.trusted_path if scope == "trusted" else self.path
+        connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
         try:
             connection.execute("PRAGMA query_only = ON")
             connection.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES)
