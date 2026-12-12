@@ -52,12 +52,34 @@ The server needs `gocryptfs`, `pass-cli`, `systemd-creds`, `uv`, and
    systemctl --user enable --now imladris-web.timer
    ```
 
+## Tokens
+
+Each token has a read scope and a list of what it may write; see
+[Trust](docs/second-brain.md#trust). Imladris refuses every request while a
+token in `tokens.json` lacks them. Change a client without issuing a new token:
+
+```bash
+imladris=~/.local/share/imladris/src/.venv/bin/imladris
+tokens=~/.local/share/imladris/data/tokens.json
+$imladris token-set finrod --reads trusted \
+  --writes finrod:me,finrod:finrod,finrod:other,chatgpt:me,chatgpt:other --tokens $tokens
+$imladris token-set x-collector --reads all --writes x:other --tokens $tokens
+$imladris token-set brave --writes web:other --tokens $tokens
+$imladris token-set web-fetcher --reads all --writes web:other --tokens $tokens
+```
+
+Finrod reads what the owner saved with a second, read-only token:
+
+```bash
+$imladris token-add finrod-library --access read --reads all --tokens $tokens
+```
+
 ## Install the Brave extension
 
 1. On the server, create a write-only token:
 
    ```bash
-   ~/.local/share/imladris/src/.venv/bin/imladris token-add brave --access write \
+   ~/.local/share/imladris/src/.venv/bin/imladris token-add brave --access write --writes web:other \
      --tokens ~/.local/share/imladris/data/tokens.json
    ```
 

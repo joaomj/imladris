@@ -30,7 +30,7 @@ install -m 644 "$here/deploy/imladris-x.service" "$here/deploy/imladris-x.timer"
 systemctl --user daemon-reload
 if [[ ! -f $ROOT/x-imladris-token.cred ]]; then
   echo "The collector has no Imladris token yet. Create and seal it, without showing it, with:"
-  echo "  $here/.venv/bin/imladris token-add x-collector --access read,write --tokens $ROOT/data/tokens.json |"
+  echo "  $here/.venv/bin/imladris token-add x-collector --access read,write --reads all --writes x:other --tokens $ROOT/data/tokens.json |"
   echo "    systemd-creds encrypt --user --name=imladris-token - $ROOT/x-imladris-token.cred"
 fi
 [[ -f $STATE/oauth2.json ]] || echo "No X token in $STATE/oauth2.json yet: the collector fails until one is there."

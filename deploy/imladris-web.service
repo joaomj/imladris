@@ -8,7 +8,7 @@ Type=oneshot
 EnvironmentFile=%h/.local/share/imladris/imladris.env
 # Seal the credentials once, without showing them:
 #   <Exa API key> | systemd-creds encrypt --user --name=exa-key - ~/.local/share/imladris/exa-key.cred
-#   imladris token-add web-fetcher --access read,write --tokens ~/.local/share/imladris/data/tokens.json |
+#   imladris token-add web-fetcher --access read,write --reads all --writes web:other --tokens ~/.local/share/imladris/data/tokens.json |
 #     systemd-creds encrypt --user --name=imladris-token - ~/.local/share/imladris/web-imladris-token.cred
 LoadCredentialEncrypted=exa-key:%h/.local/share/imladris/exa-key.cred
 LoadCredentialEncrypted=imladris-token:%h/.local/share/imladris/web-imladris-token.cred

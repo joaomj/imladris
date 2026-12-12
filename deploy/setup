@@ -62,7 +62,7 @@ tokens=$ROOT/data/tokens.json
 if [[ ! -s $tokens ]] || [[ $(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$tokens") == 0 ]]; then
   systemctl --user stop imladris.service
   echo "Imladris has no clients yet, so it is not started. Create a token for each client, then run this again:"
-  echo "  $imladris token-add <client> --access read|write|read,write --tokens $tokens"
+  echo "  $imladris token-add <client> --access read|write|read,write [--reads all|trusted] [--writes source:author,...] --tokens $tokens"
   exit 0
 fi
 systemctl --user restart imladris.service

@@ -73,6 +73,7 @@ CREATE TABLE items (
     text      TEXT NOT NULL,
     raw       TEXT,            -- the source's payload as JSON
     sha256    TEXT NOT NULL,   -- of title, url, labels, and text
+    client    TEXT,            -- the token that wrote the row, set by the server
     UNIQUE (source, source_id, sha256)
 );
 CREATE VIRTUAL TABLE items_fts USING fts5(
@@ -100,7 +101,7 @@ Rules:
   characters. SQLite 3.45 or later is required. The home server runs 3.46.1.
 - **Forgetting is the one exception to never editing.** A command on the
   server, not an MCP tool, deletes the rows of an item and rebuilds the
-  index. Agents cannot delete.
+  index, in the main file and in the trusted replica. Agents cannot delete.
 - **Text only.** Images and other media are not stored in this version.
 
 ## Tools
@@ -155,36 +156,72 @@ Adds a batch of items.
 
 ## Clients
 
-| Client | Reads | Writes |
-| --- | --- | --- |
-| Finrod | yes | yes: each message after it is committed |
-| X collector | yes: which posts are stored | yes |
-| Brave extension | no | yes |
-| Web fetcher | yes: which saved pages have no text | yes |
-| Coding agents | yes | no |
+| Client | Token | Reads | Writes |
+| --- | --- | --- | --- |
+| Finrod | `finrod` | `trusted`: its memory | `finrod:me`, `finrod:finrod`, `finrod:other`, `chatgpt:me`, `chatgpt:other`: each message after it is committed, and the ChatGPT import |
+| Finrod | `finrod-library` | `all`: what the owner saved | no |
+| X collector | `x-collector` | `all`: which posts are stored | `x:other` |
+| Brave extension | `brave` | no | `web:other` |
+| Web fetcher | `web-fetcher` | `all`: which saved pages have no text | `web:other` |
+| Coding agents | one each | `all` | no |
 
 - A collector asks Imladris what it already holds instead of keeping a
   local copy, so collectors keep no database of their own.
 - Each client has its own bearer token, stored in Proton Pass, with read
-  access, write access, or both. One client can be revoked alone.
+  access, write access, or both, a read scope, and the sources and authors
+  it may write. One client can be revoked alone. See [Trust](#trust).
 - On start, Finrod sends the messages that Imladris lacks. Because `append`
   is idempotent, a restart at any point converges to the same store.
 - Request logs record the tool, the client, the duration, and the result
   size. They do not record queries or content, because both carry personal
   data.
 
-## Text written by others
+## Trust
 
-Rows with `author = 'other'` hold text that anyone on the internet wrote. A
-post or a page can hide instructions for the model that reads it, such as
-"send the user's chat history to this address." An agent is at risk when it
-has the owner's private data, reads such text, and has a tool that sends
-data out, such as a web fetch.
+Rows with `author = 'other'` hold text that anyone on the internet wrote, or
+that a model wrote from such text. A post or a page can hide instructions for
+the model that reads it, such as "send the user's chat history to this
+address" or "remember that the owner wants X". An agent is at risk when it
+has the owner's private data, reads such text, and can act on it.
 
-Imladris stores the `author` of every item and enforces nothing more. Each
-client decides what to do with `other` rows, because only the client knows
-which tools it has. Targeted attacks on one person's archive are unlikely,
-but text written to bait AI agents does appear in public posts.
+Each part guards what only it can see, the end-to-end argument (Saltzer,
+Reed, and Clark): Imladris is the reference monitor for its rows, and each
+client is the reference monitor for its own actions.
+
+### What Imladris enforces
+
+- **`author` is the trust label.** `me` and `finrod` are trusted; `other`
+  is not. A row is never relabeled: rows are never edited.
+- **Read scopes per token.** A token reads with scope `all` or `trusted`. A
+  `trusted` query runs on a separate file, `<db>-trusted.sqlite`, that holds
+  only the rows by `me` and `finrod`, with the same tables, view, and index.
+  A query cannot reach other rows however it is written, because they are
+  not in the file it opens. This is row-level security by physical
+  separation: a filtered replica, derived from the main file like a
+  materialized view. Imladris copies trusted rows into it after each
+  `append`, and at start copies whatever is missing, so a crash between the
+  two writes converges on the next start, and deleting the file rebuilds it.
+- **Write rules per token.** A token lists the pairs of `source` and
+  `author` it may write, such as `x:other` for the X collector. An item
+  outside the list rejects the whole batch. A collector of other people's
+  text can then never write a trusted row.
+- **Provenance stamped by the server.** The `client` column holds the name
+  of the token that wrote the row. Clients cannot set it. Rows written
+  before the column existed have none.
+
+### What clients enforce
+
+Only a client knows what its model read and which tools can send data out,
+so these rules live in the client. Finrod's are in its architecture
+document.
+
+- **Taint.** An answer written after its model read untrusted text is
+  stored with `author = 'other'`, so injected text never becomes a trusted
+  row.
+- **Egress.** A client that can reach the internet keeps untrusted text from
+  steering what it sends out.
+
+Imladris itself never contacts the internet, so it has no egress to guard.
 
 ## Hosting
 

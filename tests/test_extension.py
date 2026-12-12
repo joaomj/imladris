@@ -31,7 +31,17 @@ def test_extension_sends_only_new_pages_and_records_every_attempt(tmp_path: Path
     imladris = [sys.executable, "-m", "imladris"]
     token = (
         subprocess.run(
-            [*imladris, "token-add", "brave", "--access", "write", "--tokens", str(tokens)],
+            [
+                *imladris,
+                "token-add",
+                "brave",
+                "--access",
+                "write",
+                "--writes",
+                "web:other",
+                "--tokens",
+                str(tokens),
+            ],
             check=True,
             capture_output=True,
             text=True,
