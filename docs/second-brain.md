@@ -288,7 +288,9 @@ Each step ends with a check.
    adds nothing. Done on 7 December 2026; Bronze and Silver are deleted.
 4. **Finrod writes:** a one-time job appends Finrod's existing history, and
    Finrod then appends each new message. Check: the counts match Finrod's
-   log.
+   log. Done on 12 December 2026 in Finrod 0.17.0, with its ChatGPT import
+   in 0.18.0. On 13 December 2026, Imladris held the same 200 message IDs
+   as Finrod's log, and 9,341 ChatGPT messages.
 5. **Finrod reads:** Finrod's memory tools become `sql` on Imladris, and its
    own search index goes. Check: Finrod's memory eval runs through Imladris,
    and implicit recall is at least today's 0.37, aiming at the replay's
