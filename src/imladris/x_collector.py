@@ -41,6 +41,13 @@ HTTP_OK = 200
 HTTP_TOO_MANY_REQUESTS = 429
 HTTP_SERVER_ERROR = 500
 TIMEOUT_SECONDS = 30
+# X bills per post returned, not per request, so pages stay small: a probe of the
+# newest bookmark stops a run with nothing new at one billed post, and later
+# pages overshoot the first stored post by at most PAGE_RESULTS posts. A full
+# run returns every post either way, so it keeps the largest page.
+PROBE_RESULTS = 1
+PAGE_RESULTS = 10
+FULL_PAGE_RESULTS = 100
 
 
 class XError(RuntimeError):
@@ -198,10 +205,15 @@ def collect(
     found: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
     blocked_authors: Counter[str] = Counter()
     cursor = None
+    max_results = FULL_PAGE_RESULTS if full else PROBE_RESULTS
     while True:
         page = x.get(
-            f"/2/users/{me}/bookmarks", max_results=100, pagination_token=cursor, **POST_PARAMS
+            f"/2/users/{me}/bookmarks",
+            max_results=max_results,
+            pagination_token=cursor,
+            **POST_PARAMS,
         )
+        max_results = FULL_PAGE_RESULTS if full else PAGE_RESULTS
         reached_known = False
         for post in page.get("data") or []:
             reached_known = reached_known or post["id"] in known

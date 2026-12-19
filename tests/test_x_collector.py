@@ -14,12 +14,12 @@ from imladris.x_collector import main
 
 EXCLUDED = "Hidden"
 PRIVATE = 0o600
-# users/me, folders, the excluded folder, and one bookmark page.
+# users/me, folders, the excluded folder, and one probe post.
 REQUESTS_WHEN_NOTHING_IS_NEW = 4
 
 
 class FakeX:
-    """X's bookmark endpoints, with bookmarks listed newest first and 2 per page."""
+    """X's bookmark endpoints, with bookmarks listed newest first."""
 
     def __init__(self) -> None:
         self.users = {"a1": "alice", "b1": "bob", "c1": "carol"}
@@ -27,6 +27,9 @@ class FakeX:
         self.bookmarks: list[str] = []
         self.folders = {"f1": ("Reading", []), "f9": (EXCLUDED, [])}
         self.paths: list[str] = []
+        # Every post the bookmarks endpoint returned, in order. X bills per post
+        # returned, so this is what a run costs, however many requests it made.
+        self.returned_posts: list[str] = []
         self.refreshed = False
 
     def bookmark(self, post_id: str, author: str, folder: str | None = None, **fields: Any) -> None:
@@ -66,10 +69,12 @@ class FakeX:
             payload = {"data": [{"id": i} for i in ids[:20]]}
         elif url.path == "/2/users/owner/bookmarks":
             start = int(query.get("pagination_token", 0))
-            ids = self.bookmarks[start : start + 2]
+            size = int(query.get("max_results", 2))
+            ids = self.bookmarks[start : start + size]
+            self.returned_posts.extend(ids)
             payload = self._posts(ids)
-            if start + 2 < len(self.bookmarks):
-                payload["meta"] = {"next_token": str(start + 2)}
+            if start + size < len(self.bookmarks):
+                payload["meta"] = {"next_token": str(start + size)}
         elif url.path == "/2/tweets":
             payload = {
                 "data": [
@@ -122,6 +127,7 @@ def x(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, served: dict[str, Any]) -
 
 def run(x: FakeX, capsys: pytest.CaptureFixture[str], *extra: str) -> dict[str, Any]:
     x.paths.clear()
+    x.returned_posts.clear()
     assert main([*x.args, *extra]) == 0  # type: ignore[attr-defined]
     return json.loads(capsys.readouterr().out)
 
@@ -177,8 +183,19 @@ def test_a_run_stops_at_the_first_page_with_a_stored_post(
     assert run(x, capsys)["added"] == len("123456")
     x.bookmark("7", "a1")
     assert run(x, capsys)["added"] == 1
-    assert x.paths.count("/2/users/owner/bookmarks") == 1
+    # The probe post, then one page that reaches a stored post.
+    assert x.paths.count("/2/users/owner/bookmarks") == len("12")
     assert set(stored(served)) == set("1234567")
+
+
+def test_a_run_with_nothing_new_reads_only_the_newest_bookmark(
+    x: FakeX, capsys: pytest.CaptureFixture[str]
+) -> None:
+    x.bookmark("1", "a1")
+    x.bookmark("2", "a1")
+    run(x, capsys)
+    assert run(x, capsys)["added"] == 0
+    assert x.returned_posts == ["2"]
 
 
 def test_excluded_folder_posts_and_their_authors_never_reach_imladris(
