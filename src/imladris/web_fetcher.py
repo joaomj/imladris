@@ -24,9 +24,7 @@ BATCH = 25
 # Exa does not read these sites well, and their posts reach Imladris by other routes.
 NOT_FETCHED = ("x.com", "twitter.com", "reddit.com")
 # Pages saved with only a title or a URL as their text: what the Brave extension sends.
-PENDING = """\
-SELECT source_id, title, url, at, seen_at, labels FROM latest
-WHERE source = 'web' AND text IN (title, url) ORDER BY id"""
+# `list_items(text_pending=True)` selects exactly those.
 
 
 class FetchError(RuntimeError):
@@ -35,10 +33,7 @@ class FetchError(RuntimeError):
 
 def fetch(exa: requests.Session, imladris: Imladris, limit: int | None = None) -> dict[str, Any]:
     """Append the text of pending pages to Imladris and return what the run did."""
-    pages = [
-        dict(zip(["source_id", "title", "url", "at", "seen_at", "labels"], row, strict=True))
-        for row in imladris.sql(PENDING)
-    ]
+    pages = imladris.list_items(source="web", text_pending=True)
     fetchable = [p for p in pages if not _not_fetched(p["url"] or p["source_id"])]
     wanted = fetchable[:limit]
     items, failed, cost = [], {}, 0.0
@@ -71,7 +66,7 @@ def fetch(exa: requests.Session, imladris: Imladris, limit: int | None = None) -
                     # The save time stood in for the publication date; Exa often knows the real one.
                     "at": result.get("publishedDate") or page["at"],
                     "seen_at": page["seen_at"],
-                    "labels": json.loads(page["labels"]),
+                    "labels": page["labels"],
                     "title": page["title"] or result.get("title"),
                     "url": page["url"],
                     "text": result["text"],

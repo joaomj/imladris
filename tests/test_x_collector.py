@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 import requests
 
+from imladris.store import ItemFilters
 from imladris.x_collector import main
 
 EXCLUDED = "Hidden"
@@ -126,15 +127,20 @@ def run(x: FakeX, capsys: pytest.CaptureFixture[str], *extra: str) -> dict[str, 
 
 
 def stored(served: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    rows = served["store"].query(
-        "SELECT source_id, thread, labels, url, text, title FROM latest WHERE source = 'x'"
-    )
-    return {
-        row[0]: dict(
-            zip(["source_id", "thread", "labels", "url", "text", "title"], row, strict=True)
-        )
-        for row in rows["rows"]
-    }
+    store = served["store"]
+    result = {}
+    for summary in store.list_items("all", ItemFilters(source="x")).items:
+        detail = store.get_item("all", summary.id)
+        assert detail is not None
+        result[detail.source_id] = {
+            "source_id": detail.source_id,
+            "thread": detail.thread,
+            "labels": detail.labels,
+            "url": detail.url,
+            "text": detail.text,
+            "title": detail.title,
+        }
+    return result
 
 
 def test_new_bookmarks_reach_imladris_once_with_folder_labels_and_threads(
@@ -152,7 +158,7 @@ def test_new_bookmarks_reach_imladris_once_with_folder_labels_and_threads(
 
     posts = stored(served)
     assert set(posts) == {"1", "2"}
-    assert json.loads(posts["2"]["labels"]) == ["Reading"]
+    assert posts["2"]["labels"] == ["Reading"]
     assert posts["2"]["thread"] == "c2"
     assert posts["2"]["url"] == "https://x.com/bob/status/2"
     assert posts["2"]["text"] == "the long version\n\nIts body"

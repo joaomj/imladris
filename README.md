@@ -2,9 +2,9 @@
 
 Imladris is a private second brain. It keeps what the owner says to Finrod,
 and the X posts, web pages, and papers the owner saves, in one SQLite store
-on a home server. Agents read it with the MCP tool `sql` and write to it with
-`append`. Each client has its own token, with read access, write access, or
-both.
+on a home server. Agents read it with the MCP tools `search_items`, `get_item`,
+`get_thread`, and `list_items`, and write to it with `append`. Each client has
+its own token, with read access, write access, or both.
 
 [docs/second-brain.md](docs/second-brain.md) explains the design: the store,
 the tools, the collectors, and the migration from the old archive.
