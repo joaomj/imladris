@@ -4,7 +4,7 @@
 # Usage: deploy/push [ref]   (default HEAD)
 set -euo pipefail
 
-SERVER=${IMLADRIS_SERVER:-joao@minipc-linux}
+SERVER=${IMLADRIS_SERVER:?Set IMLADRIS_SERVER to the SSH target of the home server, such as user@host.}
 ref=${1:-HEAD}
 commit=$(git rev-parse --verify "$ref^{commit}")
 git archive --format=tar "$commit" | ssh "$SERVER" '

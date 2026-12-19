@@ -23,10 +23,11 @@ the tools, the collectors, and the migration from the old archive.
 The server needs `gocryptfs`, `pass-cli`, `systemd-creds`, `uv`, and
 `tailscale`.
 
-1. From a checkout, copy a commit to the server:
+1. From a checkout, copy a commit to the server. Set `IMLADRIS_SERVER` to
+   its SSH target:
 
    ```bash
-   deploy/push
+   IMLADRIS_SERVER=user@host deploy/push
    ```
 
 2. On the server, install the code and the units, and start Imladris:
