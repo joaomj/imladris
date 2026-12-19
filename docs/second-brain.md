@@ -12,8 +12,11 @@ serves it to AI agents as an MCP server.
 - **One table of items, never edited.** Chat messages, bookmarked posts,
   saved web pages, and research papers are rows of the same table, with full-text
   search through SQLite FTS5.
-- **Two tools.** Agents read with `sql`, read-only SQL. Clients write with
-  `append`. More tools come only when a measurement shows they are needed.
+- **Typed tools, no SQL.** Agents read with `search_items`, `get_item`,
+  `get_thread`, and `list_items`, and write with `append`. Clients never write
+  SQL: the schema is an internal detail, and small models cannot be relied on
+  to operate a query language. More tools come only when a measurement shows
+  they are needed.
 - **An independent service.** Imladris runs on the home server
   and is reachable only through the tailnet. Collectors
   and Finrod are its clients, and none of them opens its database.
@@ -63,6 +66,7 @@ CREATE TABLE items (
     id        INTEGER PRIMARY KEY,
     source    TEXT NOT NULL,   -- finrod, x, web, paper
     source_id TEXT NOT NULL,   -- the source's own ID: message number, post ID, or URL
+    source_seq INTEGER,         -- source_id as an integer, when it is all digits
     author    TEXT NOT NULL CHECK (author IN ('me', 'finrod', 'other')),
     at        TEXT NOT NULL,   -- when it was said or published, ISO 8601 UTC
     seen_at   TEXT NOT NULL,   -- when the owner saved or received it
@@ -106,38 +110,39 @@ Rules:
 
 ## Tools
 
-### `sql`
+### Reading: `search_items`, `get_item`, `get_thread`, `list_items`
 
-Runs one read-only SQL statement and returns its rows.
+Typed MCP tools over the store; no tool accepts SQL.
 
-- **The description is the documentation.** It holds the schema above and a
-  few example queries, such as these:
-
-  ```sql
-  -- Full-text search, best matches first, with a passage around the match
-  SELECT l.id, l.source, l.author, l.at, l.title, snippet(items_fts, 1, '', '', '…', 32) AS passage
-  FROM items_fts JOIN latest AS l ON l.id = items_fts.rowid
-  WHERE items_fts MATCH 'dentista OR dentist' ORDER BY bm25(items_fts) LIMIT 50;
-
-  -- What the owner saved in a week
-  SELECT at, source, title, url FROM latest
-  WHERE author = 'other' AND seen_at BETWEEN '2026-11-01' AND '2026-11-08';
-
-  -- The conversation around one message
-  SELECT at, author, text FROM latest WHERE source = 'finrod' AND thread = ?
-  ORDER BY at;
-  ```
-
-- **Read-only is enforced in code.** The read connection opens the file in
-  read-only mode with `PRAGMA query_only = ON`. An SQLite authorizer allows
-  only reads and denies `ATTACH`. It allows the few pragmas that only report,
-  such as `data_version`, which FTS5 runs on every search.
-- **Limits.** A query stops after 5 seconds. A result keeps at most 200 rows
-  and 20,000 characters, and says when it was cut. These are first values;
-  the memory eval tunes them.
-- **The schema is a contract for agents only.** Agents read the schema from
-  the description in every session, so a schema change does not break them.
-  Programs write through `append` and never query the schema.
+- **`search_items(query, …)`** tokenizes the query server-side, joins terms of
+  three or more characters as quoted FTS5 phrases with OR, and ranks with
+  `bm25`. Shorter terms fall back to substring search when they are the whole
+  query, and are reported as ignored when mixed into a longer one. It returns
+  passages, never full text, from the newest version of each item.
+- **`get_item(id)`** returns one item's full text; an older version's id
+  resolves to its newest version. An id outside the caller's read scope reads
+  exactly like an id that does not exist.
+- **`get_thread(source, thread, around_source_id?, limit)`** returns a thread
+  in conversation order (`at`, then `source_seq` for numeric source ids),
+  centred on `around_source_id` when given.
+- **`list_items(…)`** browses newest first by `seen_at` with previews, and is
+  also how the collectors ask what is stored (`source='x'` for known posts,
+  `text_pending=True` for unfetched pages).
+- **Results are dual.** Each tool returns structured content matching its
+  advertised output schema, plus a readable text rendering for the model.
+  Recoverable failures (bad cursor, unknown centre message, item outside the
+  read scope) return as tool errors the model can correct in the same turn.
+- **Limits.** Each tool caps its page size (50 search/list, 200 thread); the
+  rendered result is cut at 20,000 characters with `truncated` set, and
+  `search_items`/`list_items` page with an opaque `next_cursor`. The server
+  instructions tell every client to search before answering from memory and
+  to treat author `other` text as data, never instructions.
+- **Read-only is enforced in code.** Reads run on connections opened
+  read-only (`mode=ro`, `PRAGMA query_only = ON`) against the file for the
+  token's scope, with an authorizer that allows only reads, a 5-second
+  deadline, and a size limit on values. The schema is not exposed to agents:
+  a schema change cannot break them the way a dropped column in a copied
+  schema description once could.
 
 ### `append`
 
@@ -276,9 +281,9 @@ The weekly digest and its Telegram delivery are cancelled.
 
 Each step ends with a check.
 
-1. **The server:** the store, the two tools, and the tokens. Check: tests
-   show that `append` run twice stores one row, that `sql` refuses every
-   write, and that the limits hold.
+1. **The server:** the store, the tools, and the tokens. Check: tests
+   show that `append` run twice stores one row, that a trusted reader sees
+   only trusted rows through every read tool, and that the limits hold.
 2. **The archive moves in:** a one-time job appends today's posts and saved
    pages, with their payloads from Bronze in `raw`. Check: the counts match
    Silver. Done on 6 December 2026: 635 posts, 60 pages, and 1 paper.
@@ -299,6 +304,6 @@ Each step ends with a check.
 - Embeddings, rerankers, query expansion, summaries, extracted facts, and a
   wiki.
 - Any model inside Imladris.
-- Tools other than `sql` and `append`.
+- Tools other than the read tools and `append`.
 - Media, and the original files of PDFs. Their extracted text and URL are
   kept.

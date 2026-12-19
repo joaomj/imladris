@@ -84,9 +84,20 @@ def run(exa: FakeExa, capsys: pytest.CaptureFixture[str], *extra: str) -> dict[s
 
 
 def latest(served: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    rows = served["store"].query("SELECT source_id, text, at, seen_at, labels, title FROM latest")
-    names = ["source_id", "text", "at", "seen_at", "labels", "title"]
-    return {row[0]: dict(zip(names, row, strict=True)) for row in rows["rows"]}
+    store = served["store"]
+    result = {}
+    for summary in store.list_items("all").items:
+        detail = store.get_item("all", summary.id)
+        assert detail is not None
+        result[detail.source_id] = {
+            "source_id": detail.source_id,
+            "text": detail.text,
+            "at": detail.at,
+            "seen_at": detail.seen_at,
+            "labels": detail.labels,
+            "title": detail.title,
+        }
+    return result
 
 
 def test_title_only_pages_get_their_text_once(
@@ -103,13 +114,13 @@ def test_title_only_pages_get_their_text_once(
 
     result = run(exa, capsys)
 
-    assert exa.requested == [["https://a.example/", "https://c.example/paper.pdf"]]
+    assert sorted(exa.requested[0]) == ["https://a.example/", "https://c.example/paper.pdf"]
     assert (result["pending"], result["added"], result["failed"]) == (2, 2, {})
     assert latest(served)["https://c.example/paper.pdf"]["text"] == "Body of the paper"
     page = latest(served)["https://a.example/"]
     assert page["text"] == "Body of A"
     assert page["at"] == "2026-11-20T00:00:00.000Z"
-    assert (page["seen_at"], page["labels"]) == ("2026-12-01T10:00:00.000Z", '["saved"]')
+    assert (page["seen_at"], page["labels"]) == ("2026-12-01T10:00:00.000Z", ["saved"])
     assert page["title"] == "Title of https://a.example/"
     assert latest(served)["https://b.example/"]["text"] == "Text fetched before"
 

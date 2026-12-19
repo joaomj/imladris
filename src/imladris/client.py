@@ -1,4 +1,4 @@
-"""A client for Imladris's two tools, for collectors that run as programs."""
+"""A client for Imladris's tools, for collectors that run as programs."""
 
 from __future__ import annotations
 
@@ -33,27 +33,21 @@ class Imladris:
             skipped += result["skipped"]
         return added, skipped
 
-    def sql(self, query: str, params: list[Any] | None = None) -> list[list[Any]]:
-        """Return every row of a query, reading past the per-call row and size limits.
+    def list_items(self, **filters: Any) -> list[dict[str, Any]]:
+        """Return every item matching the `list_items` filters, paging past the per-call limit.
 
-        The query must order its rows, so that each page continues where the last one ended.
+        Filters are the tool's arguments (`author`, `source`, `label`, `after_seen`,
+        `before_seen`, `text_pending`); `limit` is the page size, at most 50.
         """
-        rows: list[list[Any]] = []
+        limit = filters.pop("limit", 50)
+        cursor = filters.pop("cursor", None)
+        items: list[dict[str, Any]] = []
         while True:
-            [page] = self._call(
-                "sql",
-                [
-                    {
-                        "query": f"SELECT * FROM ({query}) LIMIT -1 OFFSET ?",
-                        "params": [*(params or []), len(rows)],
-                    }
-                ],
-            )
-            if page["cut"] and not page["rows"]:
-                raise ImladrisError(f"one row is larger than a result may be: {page['cut']}")
-            rows.extend(page["rows"])
-            if not page["cut"]:
-                return rows
+            [page] = self._call("list_items", [{**filters, "limit": limit, "cursor": cursor}])
+            items.extend(page["items"])
+            cursor = page["next_cursor"]
+            if not cursor:
+                return items
 
     def _call(self, tool: str, calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
         async def refused(response: httpx2.Response) -> None:

@@ -194,12 +194,7 @@ def collect(
             blocklist.posts.update(new)
             blocklist.save()
 
-    known = {
-        row[0]
-        for row in imladris.sql(
-            "SELECT DISTINCT source_id FROM items WHERE source = 'x' ORDER BY source_id"
-        )
-    }
+    known = {row["source_id"] for row in imladris.list_items(source="x")}
     found: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
     blocked_authors: Counter[str] = Counter()
     cursor = None

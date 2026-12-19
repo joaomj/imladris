@@ -1,14 +1,24 @@
-"""The item store: one SQLite table that is only appended to, with full-text search."""
+"""The item store: one SQLite table that is only appended to, with full-text search.
+
+Reads are purpose-built methods (`search`, `get_item`, `get_thread`, `list_items`):
+callers never write SQL. Every read runs on the read-only connection for the
+caller's scope, so a `trusted` reader physically cannot reach other rows.
+"""
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
+import re
 import sqlite3
 import threading
 import time
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -16,20 +26,21 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 SCHEMA = """\
 CREATE TABLE IF NOT EXISTS items (
-    id        INTEGER PRIMARY KEY,
-    source    TEXT NOT NULL,   -- finrod, x, web, paper
-    source_id TEXT NOT NULL,   -- the source's own ID: message number, post ID, or URL
-    author    TEXT NOT NULL CHECK (author IN ('me', 'finrod', 'other')),
-    at        TEXT NOT NULL,   -- when it was said or published, ISO 8601 UTC
-    seen_at   TEXT NOT NULL,   -- when the owner saved or received it, ISO 8601 UTC
-    thread    TEXT,            -- the conversation, X thread, or paper it belongs to
-    labels    TEXT NOT NULL DEFAULT '[]',  -- JSON array, such as X folder names
-    title     TEXT,
-    url       TEXT,
-    text      TEXT NOT NULL,
-    raw       TEXT,            -- the source's payload as JSON
-    sha256    TEXT NOT NULL,   -- of title, url, labels, and text
-    client    TEXT,            -- the token that wrote the row, set by the server
+    id          INTEGER PRIMARY KEY,
+    source      TEXT NOT NULL,   -- finrod, x, web, paper
+    source_id   TEXT NOT NULL,   -- the source's own ID: message number, post ID, or URL
+    source_seq  INTEGER,         -- source_id as an integer, when it is all digits
+    author      TEXT NOT NULL CHECK (author IN ('me', 'finrod', 'other')),
+    at          TEXT NOT NULL,   -- when it was said or published, ISO 8601 UTC
+    seen_at     TEXT NOT NULL,   -- when the owner saved or received it, ISO 8601 UTC
+    thread      TEXT,            -- the conversation, X thread, or paper it belongs to
+    labels      TEXT NOT NULL DEFAULT '[]',  -- JSON array, such as X folder names
+    title       TEXT,
+    url         TEXT,
+    text        TEXT NOT NULL,
+    raw         TEXT,            -- the source's payload as JSON
+    sha256      TEXT NOT NULL,   -- of title, url, labels, and text
+    client      TEXT,            -- the token that wrote the row, set by the server
     UNIQUE (source, source_id, sha256)
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
@@ -56,18 +67,28 @@ END;
 # strangers, or by a model from their text.
 TRUSTED_AUTHORS = ("me", "finrod")
 READ_SCOPES = ("all", "trusted")
+_SOURCES = ("finrod", "x", "web", "paper")
+_AUTHORS = ("me", "finrod", "other")
 _COLUMNS = (
-    "id, source, source_id, author, at, seen_at, thread, labels, title, url, text, raw, sha256,"
-    " client"
+    "id, source, source_id, source_seq, author, at, seen_at, thread, labels, title, url, text,"
+    " raw, sha256, client"
 )
 
 QUERY_SECONDS = 5.0
-MAX_ROWS = 200
 MAX_CHARS = 20_000
+MAX_SEARCH = 50
+MAX_LIST = 50
+MAX_THREAD = 200
 # The largest string or blob a query may read or build. It caps what one query can
 # allocate before the result is cut to MAX_CHARS, so it must stay above the largest
 # stored value: SQLite refuses to pass a longer stored value to any function.
 MAX_VALUE_BYTES = 32_000_000
+
+_PREVIEW_CHARS = 200
+_SNIPPET_TOKENS = 32
+_MIN_FTS_TERM = 3
+_MAX_MATCH_TERMS = 12
+_MAX_SEQ_DIGITS = 18
 
 
 def _utc_iso(value: str) -> str:
@@ -83,6 +104,57 @@ def _utc_iso(value: str) -> str:
 
 def _format_utc(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def _bound(value: str, before: bool) -> tuple[str, str]:
+    """One side of a date filter as (operator, UTC text); a bare date means the whole day."""
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        try:
+            day = datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC)
+        except ValueError as error:
+            raise ValueError(
+                f"not a date: {value!r}; use YYYY-MM-DD or a full ISO 8601 time"
+            ) from error
+        if before:
+            return "<", _format_utc(day + timedelta(days=1))
+        return ">=", _format_utc(day)
+    return ("<=" if before else ">="), _utc_iso(value)
+
+
+def _source_seq(source_id: str) -> int | None:
+    """The integer form of an all-digits source ID, bounded to SQLite's signed 64 bits."""
+    if re.fullmatch(r"[0-9]+", source_id) and len(source_id) <= _MAX_SEQ_DIGITS:
+        return int(source_id)
+    return None
+
+
+def _fingerprint(*parts: Any) -> str:
+    encoded = json.dumps(parts, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(encoded.encode()).hexdigest()[:16]
+
+
+def _encode_cursor(payload: dict[str, Any]) -> str:
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(encoded).decode().rstrip("=")
+
+
+def _decode_cursor(cursor: str, fingerprint: str) -> dict[str, Any]:
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode()))
+    except (binascii.Error, ValueError, UnicodeDecodeError) as error:
+        raise ValueError(
+            "this cursor is invalid; restart the search or list without a cursor"
+        ) from error
+    if not isinstance(payload, dict) or payload.get("fp") != fingerprint:
+        raise ValueError(
+            "this cursor belongs to a different search or list; restart without a cursor"
+        )
+    return payload
+
+
+def _escape_like(term: str) -> str:
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 NonEmpty = Annotated[str, Field(min_length=1)]
@@ -123,6 +195,115 @@ class AppendResult:
     skipped: int
 
 
+@dataclass(frozen=True)
+class Record:
+    """One latest item as read tools return it. `text` is set only by get_item/get_thread."""
+
+    id: int
+    source: str
+    source_id: str
+    source_seq: int | None
+    author: str
+    at: str
+    seen_at: str
+    thread: str | None
+    labels: list[str]
+    title: str | None
+    url: str | None
+    text: str | None = None
+    snippet: str | None = None
+    score: float | None = None
+
+
+@dataclass(frozen=True)
+class Page:
+    items: list[Record]
+    next_cursor: str | None = None
+    truncated: bool = False
+    ignored_terms: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class ItemFilters:
+    """Author/source/label and date filters shared by the read methods.
+
+    `after`/`before` bound the column each method names: `at` for search,
+    `seen_at` for list_items.
+    """
+
+    author: str | None = None
+    source: str | None = None
+    label: str | None = None
+    after: str | None = None
+    before: str | None = None
+
+
+class QueryError(Exception):
+    """A read failed internally; the message is safe to show the caller."""
+
+
+def _record(row: sqlite3.Row) -> Record:
+    labels = json.loads(row["labels"] or "[]")
+    keys = set(row.keys())
+    return Record(
+        id=row["id"],
+        source=row["source"],
+        source_id=row["source_id"],
+        source_seq=row["source_seq"],
+        author=row["author"],
+        at=row["at"],
+        seen_at=row["seen_at"],
+        thread=row["thread"],
+        labels=labels if isinstance(labels, list) else [],
+        title=row["title"],
+        url=row["url"],
+        text=row["text"] if "text" in keys else None,
+        snippet=row["snippet"] if "snippet" in keys else None,
+        score=row["score"] if "score" in keys else None,
+    )
+
+
+def _check_limit(limit: int, maximum: int) -> int:
+    if not 1 <= limit <= maximum:
+        raise ValueError(f"limit must be between 1 and {maximum}")
+    return limit
+
+
+def _check_word(value: str | None, allowed: tuple[str, ...], name: str) -> None:
+    if value is not None and value not in allowed:
+        raise ValueError(f"{name} must be one of {', '.join(allowed)}; got {value!r}")
+
+
+def _filters(filters: ItemFilters, column: str) -> tuple[list[str], list[Any]]:
+    """WHERE clauses and params for the shared filters, against alias `l`."""
+    _check_word(filters.author, _AUTHORS, "author")
+    _check_word(filters.source, _SOURCES, "source")
+    clauses: list[str] = []
+    params: list[Any] = []
+    if filters.author is not None:
+        clauses.append("l.author = ?")
+        params.append(filters.author)
+    if filters.source is not None:
+        clauses.append("l.source = ?")
+        params.append(filters.source)
+    if filters.label is not None:
+        clauses.append("EXISTS (SELECT 1 FROM json_each(l.labels) WHERE value = ?)")
+        params.append(filters.label)
+    if filters.after is not None:
+        op, bound = _bound(filters.after, before=False)
+        clauses.append(f"l.{column} {op} ?")
+        params.append(bound)
+    if filters.before is not None:
+        op, bound = _bound(filters.before, before=True)
+        clauses.append(f"l.{column} {op} ?")
+        params.append(bound)
+    return clauses, params
+
+
+def _where(clauses: list[str]) -> str:
+    return (" WHERE " + " AND ".join(clauses)) if clauses else ""
+
+
 class Store:
     """Holds the one write connection. Reads open their own read-only connection.
 
@@ -141,6 +322,13 @@ class Store:
             columns = {row[1] for row in connection.execute("PRAGMA table_info(items)")}
             if "client" not in columns:
                 connection.execute("ALTER TABLE items ADD COLUMN client TEXT")
+            if "source_seq" not in columns:
+                connection.execute("ALTER TABLE items ADD COLUMN source_seq INTEGER")
+            connection.execute(
+                "UPDATE items SET source_seq = CAST(source_id AS INTEGER)"
+                " WHERE source_seq IS NULL AND source_id NOT GLOB '*[^0-9]*'"
+                " AND length(source_id) <= 18"
+            )
             connection.close()
         self._write = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._write.execute("PRAGMA busy_timeout = 5000")
@@ -172,6 +360,7 @@ class Store:
             (
                 item.source,
                 item.source_id,
+                _source_seq(item.source_id),
                 item.author,
                 item.at,
                 item.seen_at or now,
@@ -192,9 +381,9 @@ class Store:
             try:
                 for row in rows:
                     cursor = self._write.execute(
-                        "INSERT OR IGNORE INTO items (source, source_id, author, at, seen_at,"
-                        " thread, labels, title, url, text, raw, sha256, client)"
-                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "INSERT OR IGNORE INTO items (source, source_id, source_seq, author,"
+                        " at, seen_at, thread, labels, title, url, text, raw, sha256, client)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         row,
                     )
                     added += cursor.rowcount
@@ -206,37 +395,253 @@ class Store:
             self._copy_trusted()
         return AppendResult(added=added, skipped=len(rows) - added)
 
-    def query(
-        self, sql: str, params: list[Any] | None = None, scope: str = "all"
-    ) -> dict[str, Any]:
-        """Run one read-only statement in `scope` and return its rows, cut to the limits."""
+    @contextmanager
+    def _read(self, scope: str) -> Iterator[sqlite3.Connection]:
+        """A read-only connection on the file for `scope`, bounded in time and size."""
         if scope not in READ_SCOPES:
             raise ValueError(f"unknown read scope {scope!r}")
         path = self.trusted_path if scope == "trusted" else self.path
         connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
         try:
+            connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA query_only = ON")
             connection.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES)
             connection.set_authorizer(_allow_reads)
             deadline = time.monotonic() + QUERY_SECONDS
             connection.set_progress_handler(lambda: time.monotonic() > deadline, 10_000)
             try:
-                cursor = connection.execute(sql, params or [])
-                return _collect(cursor)
+                yield connection
             except sqlite3.OperationalError as error:
                 if str(error) == "interrupted":
                     raise QueryError(
-                        f"the query ran longer than {QUERY_SECONDS:g} seconds"
+                        f"the search ran longer than {QUERY_SECONDS:g} seconds"
                     ) from None
                 raise QueryError(str(error)) from None
-            except (sqlite3.DatabaseError, sqlite3.ProgrammingError) as error:
+            except sqlite3.DatabaseError as error:
                 raise QueryError(str(error)) from None
         finally:
             connection.close()
 
+    def search(
+        self,
+        scope: str,
+        query: str,
+        filters: ItemFilters | None = None,
+        limit: int = 10,
+        cursor: str | None = None,
+    ) -> Page:
+        """Full-text search over the latest items, best matches first, passages only.
 
-class QueryError(Exception):
-    """A query the agent sent failed; the message is for the agent."""
+        Terms of three or more characters become quoted FTS5 phrases joined with OR.
+        Shorter terms cannot match under the trigram tokenizer: when they are all the
+        query has, they fall back to a substring search; mixed into a longer query they
+        are reported in `Page.ignored_terms` instead of silently dropped.
+        """
+        _check_limit(limit, MAX_SEARCH)
+        terms = list(dict.fromkeys(re.findall(r"[^\W_]+", query, flags=re.UNICODE)))
+        if not terms:
+            raise ValueError("the search query is empty; give one or more words to search for")
+        filters = filters or ItemFilters()
+        long_terms = [term for term in terms if len(term) >= _MIN_FTS_TERM]
+        short_terms = [term for term in terms if len(term) < _MIN_FTS_TERM]
+        clauses, params = _filters(filters, "at")
+        fingerprint = _fingerprint("search", terms, filters)
+        start = _decode_cursor(cursor, fingerprint) if cursor else None
+        columns = (
+            "l.id, l.source, l.source_id, l.source_seq, l.author, l.at, l.seen_at, l.thread,"
+            " l.labels, l.title, l.url"
+        )
+        with self._read(scope) as connection:
+            if long_terms:
+                match = " OR ".join(
+                    '"' + term.replace('"', '""') + '"' for term in long_terms[:_MAX_MATCH_TERMS]
+                )
+                inner_clauses = ["items_fts MATCH ?", *clauses]
+                inner_params = [match, *params]
+                sql = (
+                    f"SELECT * FROM (SELECT {columns},"
+                    f" snippet(items_fts, 1, '', '', '…', {_SNIPPET_TOKENS}) AS snippet,"
+                    " bm25(items_fts) AS score"
+                    f" FROM items_fts JOIN latest AS l ON l.id = items_fts.rowid"
+                    f"{_where(inner_clauses)})"
+                )
+                outer, outer_params = [], []
+                if start is not None:
+                    outer = ["score > ? OR (score = ? AND id > ?)"]
+                    outer_params = [start["score"], start["score"], start["id"]]
+                sql += _where(outer) + " ORDER BY score, id LIMIT ?"
+                rows = connection.execute(sql, [*inner_params, *outer_params, limit + 1]).fetchall()
+                items = [_record(row) for row in rows]
+                truncated = len(items) > limit
+                items = items[:limit]
+                next_cursor = None
+                if truncated and items:
+                    last = items[-1]
+                    next_cursor = _encode_cursor(
+                        {"v": 1, "fp": fingerprint, "score": last.score, "id": last.id}
+                    )
+                return Page(items, next_cursor, truncated, ignored_terms=short_terms)
+            like_clauses = ["(l.title LIKE ? ESCAPE '\\' OR l.text LIKE ? ESCAPE '\\')"] * len(
+                short_terms
+            )
+            like_params = [f"%{_escape_like(term)}%" for term in short_terms for _ in (1, 2)]
+            all_clauses = (
+                [*clauses, "(" + " OR ".join(like_clauses) + ")"] if like_clauses else clauses
+            )
+            if start is not None:
+                all_clauses.append("(l.at < ? OR (l.at = ? AND l.id < ?))")
+                like_params += [start["at"], start["at"], start["id"]]
+            sql = (
+                f"SELECT {columns}, substr(l.text, 1, {_PREVIEW_CHARS}) AS snippet, NULL AS score"
+                f" FROM latest AS l{_where(all_clauses)} ORDER BY l.at DESC, l.id DESC LIMIT ?"
+            )
+            rows = connection.execute(sql, [*params, *like_params, limit + 1]).fetchall()
+            items = [_record(row) for row in rows]
+            truncated = len(items) > limit
+            items = items[:limit]
+            next_cursor = None
+            if truncated and items:
+                last = items[-1]
+                next_cursor = _encode_cursor(
+                    {"v": 1, "fp": fingerprint, "at": last.at, "id": last.id}
+                )
+            return Page(items, next_cursor, truncated)
+
+    def get_item(self, scope: str, item_id: int) -> Record | None:
+        """The newest version of an item, by any of its version row ids; None if unseen."""
+        columns = (
+            "id, source, source_id, source_seq, author, at, seen_at, thread, labels, title,"
+            " url, text"
+        )
+        with self._read(scope) as connection:
+            row = connection.execute(
+                f"SELECT {columns} FROM latest WHERE id = ?", (item_id,)
+            ).fetchone()
+            if row is None:
+                identity = connection.execute(
+                    "SELECT source, source_id FROM items WHERE id = ?", (item_id,)
+                ).fetchone()
+                if identity is None:
+                    return None
+                row = connection.execute(
+                    f"SELECT {columns} FROM latest WHERE source = ? AND source_id = ?",
+                    (identity["source"], identity["source_id"]),
+                ).fetchone()
+            return _record(row) if row is not None else None
+
+    def get_thread(
+        self,
+        scope: str,
+        source: str,
+        thread: str,
+        around_source_id: str | None = None,
+        limit: int = 50,
+    ) -> Page:
+        """One thread's latest items in conversation order, full text.
+
+        Without `around_source_id` the window starts at the thread's first message.
+        With it, the window is centred on that message. `truncated` says the thread
+        continues past the window on either side.
+        """
+        _check_limit(limit, MAX_THREAD)
+        _check_word(source, _SOURCES, "source")
+        if not thread:
+            raise ValueError("thread must not be empty; give the thread id from a search result")
+        columns = (
+            "id, source, source_id, source_seq, author, at, seen_at, thread, labels, title,"
+            " url, text"
+        )
+        key = "(at, coalesce(source_seq, -1), id)"
+        with self._read(scope) as connection:
+            if around_source_id is None:
+                rows = connection.execute(
+                    f"SELECT {columns} FROM latest WHERE source = ? AND thread = ?"
+                    f" ORDER BY at, coalesce(source_seq, -1), id LIMIT ?",
+                    (source, thread, limit + 1),
+                ).fetchall()
+                items = [_record(row) for row in rows]
+                return Page(items[:limit], truncated=len(items) > limit)
+            centre = connection.execute(
+                "SELECT at, coalesce(source_seq, -1) AS seq, id FROM latest"
+                " WHERE source = ? AND thread = ? AND source_id = ?",
+                (source, thread, around_source_id),
+            ).fetchone()
+            if centre is None:
+                raise ValueError(
+                    f"message {around_source_id!r} is not in thread {thread!r} of {source!r}"
+                    " in your read scope; call search_items first and use a source_id it returned"
+                )
+            centre_key = (centre["at"], centre["seq"], centre["id"])
+            before_limit = limit // 2
+            after_limit = limit - before_limit - 1
+            before_rows = connection.execute(
+                f"SELECT {columns} FROM latest WHERE source = ? AND thread = ?"
+                f" AND {key} < (?, ?, ?)"
+                " ORDER BY at DESC, coalesce(source_seq, -1) DESC, id DESC LIMIT ?",
+                (source, thread, *centre_key, before_limit + 1),
+            ).fetchall()
+            centre_row = connection.execute(
+                f"SELECT {columns} FROM latest WHERE id = ?", (centre["id"],)
+            ).fetchone()
+            after_rows = connection.execute(
+                f"SELECT {columns} FROM latest WHERE source = ? AND thread = ?"
+                f" AND {key} > (?, ?, ?)"
+                " ORDER BY at, coalesce(source_seq, -1), id LIMIT ?",
+                (source, thread, *centre_key, after_limit + 1),
+            ).fetchall()
+            before = [_record(row) for row in reversed(before_rows)]
+            truncated = len(before_rows) > before_limit or len(after_rows) > after_limit
+            if len(before_rows) > before_limit:
+                items = before[-before_limit:] if before_limit else []
+            else:
+                items = before
+            items.append(_record(centre_row))
+            items.extend(_record(row) for row in after_rows[:after_limit])
+            return Page(items, truncated=truncated)
+
+    def list_items(
+        self,
+        scope: str,
+        filters: ItemFilters | None = None,
+        text_pending: bool = False,
+        limit: int = 20,
+        cursor: str | None = None,
+    ) -> Page:
+        """Latest items newest-first by `seen_at`, each with a short preview, no full text.
+
+        `text_pending` keeps only items whose text is still their title or URL — the
+        saved web pages the fetcher still has to fetch.
+        """
+        _check_limit(limit, MAX_LIST)
+        filters = filters or ItemFilters()
+        clauses, params = _filters(filters, "seen_at")
+        if text_pending:
+            clauses.append("(l.text = l.title OR l.text = l.url)")
+        fingerprint = _fingerprint("list", filters, text_pending)
+        start = _decode_cursor(cursor, fingerprint) if cursor else None
+        if start is not None:
+            clauses.append("(l.seen_at < ? OR (l.seen_at = ? AND l.id < ?))")
+            params += [start["seen_at"], start["seen_at"], start["id"]]
+        columns = (
+            "l.id, l.source, l.source_id, l.source_seq, l.author, l.at, l.seen_at, l.thread,"
+            f" l.labels, l.title, l.url, substr(l.text, 1, {_PREVIEW_CHARS}) AS snippet"
+        )
+        with self._read(scope) as connection:
+            rows = connection.execute(
+                f"SELECT {columns} FROM latest AS l{_where(clauses)}"
+                " ORDER BY l.seen_at DESC, l.id DESC LIMIT ?",
+                [*params, limit + 1],
+            ).fetchall()
+            items = [_record(row) for row in rows]
+            truncated = len(items) > limit
+            items = items[:limit]
+            next_cursor = None
+            if truncated and items:
+                last = items[-1]
+                next_cursor = _encode_cursor(
+                    {"v": 1, "fp": fingerprint, "seen_at": last.seen_at, "id": last.id}
+                )
+            return Page(items, next_cursor, truncated)
 
 
 _ALLOWED = {
@@ -262,31 +667,3 @@ def _allow_reads(action: int, name: str | None, *_: Any) -> int:
     if action in _ALLOWED or (action == sqlite3.SQLITE_PRAGMA and name in _READ_PRAGMAS):
         return sqlite3.SQLITE_OK
     return sqlite3.SQLITE_DENY
-
-
-def _collect(cursor: sqlite3.Cursor) -> dict[str, Any]:
-    columns = [column[0] for column in cursor.description or []]
-    rows: list[list[Any]] = []
-    chars = 0
-    cut = None
-    for row in cursor:
-        if len(rows) == MAX_ROWS:
-            cut = f"more than {MAX_ROWS} rows; showing the first {MAX_ROWS}"
-            break
-        values = [_jsonable(value) for value in row]
-        size = len(json.dumps(values, ensure_ascii=False))
-        if chars + size > MAX_CHARS:
-            cut = (
-                f"the result passed {MAX_CHARS} characters after {len(rows)} rows;"
-                " select fewer columns, shorter passages, or fewer rows"
-            )
-            break
-        rows.append(values)
-        chars += size
-    return {"columns": columns, "rows": rows, "cut": cut}
-
-
-def _jsonable(value: Any) -> Any:
-    if isinstance(value, bytes):
-        return f"<{len(value)} bytes>"
-    return value
