@@ -1,8 +1,8 @@
 # Imladris as a second brain
 
 This document records the design of Imladris as the owner's second brain and
-the reasons for it. It is a design, not shipped behavior. For the current
-system, see the [technical reference](tech-context.md).
+the reasons for it. The store, the tools, and the collectors described here
+are shipped; the Finrod migration steps at the end record what remains.
 
 ## Decision
 
@@ -301,10 +301,10 @@ Each step ends with a check.
    log. Done on 12 December 2026 in Finrod 0.17.0, with its ChatGPT import
    in 0.18.0. On 13 December 2026, Imladris held the same 200 message IDs
    as Finrod's log, and 9,341 ChatGPT messages.
-5. **Finrod reads:** Finrod's memory tools become `sql` on Imladris, and its
-   own search index goes. Check: Finrod's memory eval runs through Imladris,
-   and implicit recall is at least today's 0.37, aiming at the replay's
-   0.66. The chat model now writes the SQL, so this check is a paid run.
+5. **Finrod reads:** Finrod's memory tools become Imladris's typed read
+   tools, and its own search index goes. Check: Finrod's memory eval runs
+   through Imladris, and implicit recall is at least today's 0.37, aiming at
+   the replay's 0.66. This check is a paid run.
 
 ## Not in this version
 
