@@ -13,7 +13,7 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
 from imladris import store as imladris_store
-from imladris.client import Imladris
+from imladris.client import Imladris, ImladrisError
 from imladris.server import TokenFile, main
 from imladris.store import Item, Store
 
@@ -291,6 +291,190 @@ def test_thread_text_is_cut_at_the_character_limit(served: dict[str, Any]) -> No
     text = " ".join(block.text for block in result.content)
     assert len(text) <= imladris_store.MAX_CHARS + 200
     assert result.structured_content["truncated"] is True
+
+
+def test_list_items_cursor_survives_character_truncation(served: dict[str, Any]) -> None:
+    count = 50
+    _call(
+        served,
+        "finrod",
+        "append",
+        {
+            "items": [
+                _item(source_id=str(n), title="t" * 600, text="dentista")
+                for n in range(1, count + 1)
+            ]
+        },
+    )
+
+    first = _call(served, "reader", "list_items", {"source": "x", "limit": count})
+    assert first["truncated"] is True
+    assert len(first["items"]) < count
+    assert first["next_cursor"]
+
+    collected = Imladris(served["url"], served["tokens"]["reader"]).list_items(
+        source="x", limit=count
+    )
+    assert {item["source_id"] for item in collected} == {str(n) for n in range(1, count + 1)}
+    assert len(collected) == count
+
+    searched = _call(served, "reader", "search_items", {"query": "dentista", "limit": count})
+    assert searched["truncated"] is True
+    assert len(searched["items"]) < count
+    assert searched["next_cursor"]
+    rest = _call(
+        served,
+        "reader",
+        "search_items",
+        {"query": "dentista", "limit": count, "cursor": searched["next_cursor"]},
+    )
+    ids = {item["source_id"] for item in searched["items"]}
+    rest_ids = {item["source_id"] for item in rest["items"]}
+    assert ids | rest_ids == {str(n) for n in range(1, count + 1)}
+    assert not ids & rest_ids
+
+
+def test_oversized_first_item_is_named_instead_of_an_empty_result(served: dict[str, Any]) -> None:
+    _call(
+        served,
+        "finrod",
+        "append",
+        {
+            "items": [
+                _item(title="t" * 21_000, text="dentista oversized"),
+                _item(
+                    source="finrod",
+                    source_id="99",
+                    author="me",
+                    thread="9",
+                    title="u" * 21_000,
+                    text="a" * 21_000,
+                ),
+            ]
+        },
+    )
+
+    for tool, arguments in (
+        ("search_items", {"query": "dentista"}),
+        ("list_items", {}),
+        ("get_thread", {"source": "finrod", "thread": "9"}),
+    ):
+        result = _call_result(served, "reader", tool, arguments)
+        text = " ".join(block.text for block in result.content)
+        assert "exceeds the" in text, tool
+        assert "No matches" not in text and "no items" not in text, tool
+        assert result.structured_content["items"] == [], tool
+        assert result.structured_content["truncated"] is True, tool
+
+
+def test_get_item_cuts_structured_text_too(served: dict[str, Any]) -> None:
+    _call(served, "finrod", "append", {"items": [_item(text="a" * 25_000 + " zebra")]})
+    big_id = _call(served, "reader", "search_items", {"query": "zebra"})["items"][0]["id"]
+
+    result = _call_result(served, "reader", "get_item", {"item_id": big_id})
+    assert len(result.structured_content["text"]) == imladris_store.MAX_CHARS
+    assert result.structured_content["truncated"] is True
+
+
+def test_malformed_cursor_with_matching_fingerprint_is_a_tool_error(
+    served: dict[str, Any],
+) -> None:
+    _call(served, "finrod", "append", {"items": [_item(text="dentista")]})
+    search_fp = imladris_store._fingerprint("search", ["dentista"], imladris_store.ItemFilters())
+    for payload in (
+        {"v": 1, "fp": search_fp, "id": 1},
+        {"v": 1, "fp": search_fp, "score": {}, "id": 1},
+        {"v": 1, "fp": search_fp, "score": 1.0, "id": "one"},
+    ):
+        cursor = imladris_store._encode_cursor(payload)
+        bad = _call(served, "reader", "search_items", {"query": "dentista", "cursor": cursor})
+        assert isinstance(bad, str) and "cursor is invalid" in bad
+
+    list_fp = imladris_store._fingerprint("list", imladris_store.ItemFilters(), False)
+    cursor = imladris_store._encode_cursor({"v": 1, "fp": list_fp, "id": 1})
+    bad = _call(served, "reader", "list_items", {"cursor": cursor})
+    assert isinstance(bad, str) and "cursor is invalid" in bad
+
+
+def test_search_reports_terms_past_twelve(served: dict[str, Any]) -> None:
+    _call(
+        served,
+        "finrod",
+        "append",
+        {"items": [_item(text="alpha"), _item(source_id="2", text="mike")]},
+    )
+    words = "alpha bravo charlie delta echo foxtrot golf hotel india juliett kilo lima mike"
+    page = _call(served, "reader", "search_items", {"query": words})
+    assert [item["source_id"] for item in page["items"]] == ["1"]
+    assert page["ignored_terms"] == ["mike"]
+
+    _call(
+        served,
+        "finrod",
+        "append",
+        {
+            "items": [
+                _item(source_id="3", text="a", labels=["shortlabel"]),
+                _item(source_id="4", text="m", labels=["shortlabel"]),
+            ]
+        },
+    )
+    short = _call(
+        served,
+        "reader",
+        "search_items",
+        {"query": "a b c d e f g h i j k l m", "label": "shortlabel"},
+    )
+    assert [item["source_id"] for item in short["items"]] == ["3"]
+    assert short["ignored_terms"] == ["m"]
+
+
+def test_client_list_items_refuses_a_truncated_page_without_a_cursor() -> None:
+    client = Imladris("http://imladris.test", "token")
+    client._call = lambda *_: [  # type: ignore[method-assign]
+        {"items": [{"id": 1}], "next_cursor": None, "truncated": True}
+    ]
+    with pytest.raises(ImladrisError, match="truncated"):
+        client.list_items(source="web")
+
+
+def test_thread_orders_19_digit_ids_by_sequence_and_backfills_them(tmp_path: Path) -> None:
+    items = [
+        _item(
+            source="finrod",
+            source_id="9000000000000000002",
+            author="me",
+            thread="7",
+            text="second",
+        ),
+        _item(
+            source="finrod",
+            source_id="9000000000000000001",
+            author="me",
+            thread="7",
+            text="first",
+        ),
+    ]
+    store = Store(tmp_path / "db.sqlite")
+    store.append([Item.model_validate(item) for item in items])
+    threaded = store.get_thread("all", "finrod", "7")
+    assert [item.source_id for item in threaded.items] == [
+        "9000000000000000001",
+        "9000000000000000002",
+    ]
+    store.close()
+
+    connection = sqlite3.connect(tmp_path / "db.sqlite")
+    connection.execute("UPDATE items SET source_seq = NULL")
+    connection.commit()
+    connection.close()
+    reopened = Store(tmp_path / "db.sqlite")
+    threaded = reopened.get_thread("all", "finrod", "7")
+    assert [item.source_seq for item in threaded.items] == [
+        9000000000000000001,
+        9000000000000000002,
+    ]
+    reopened.close()
 
 
 def test_list_items_filters_pending_text(served: dict[str, Any]) -> None:

@@ -47,6 +47,11 @@ class Imladris:
             items.extend(page["items"])
             cursor = page["next_cursor"]
             if not cursor:
+                if page["truncated"]:
+                    raise ImladrisError(
+                        "Imladris truncated list_items with no cursor to continue from; "
+                        "an item exceeds the character limit and cannot be paged past"
+                    )
                 return items
 
     def _call(self, tool: str, calls: list[dict[str, Any]]) -> list[dict[str, Any]]:

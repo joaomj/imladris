@@ -117,11 +117,13 @@ Typed MCP tools over the store; no tool accepts SQL.
 - **`search_items(query, …)`** tokenizes the query server-side, joins terms of
   three or more characters as quoted FTS5 phrases with OR, and ranks with
   `bm25`. Shorter terms fall back to substring search when they are the whole
-  query, and are reported as ignored when mixed into a longer one. It returns
+  query, and are reported as ignored when mixed into a longer one. At most
+  twelve terms are searched; the rest are reported as ignored too. It returns
   passages, never full text, from the newest version of each item.
 - **`get_item(id)`** returns one item's full text; an older version's id
   resolves to its newest version. An id outside the caller's read scope reads
-  exactly like an id that does not exist.
+  exactly like an id that does not exist. Both renderings are cut at the
+  character limit below, with `truncated` set on the item when it happens.
 - **`get_thread(source, thread, around_source_id?, limit)`** returns a thread
   in conversation order (`at`, then `source_seq` for numeric source ids),
   centred on `around_source_id` when given.
@@ -134,7 +136,10 @@ Typed MCP tools over the store; no tool accepts SQL.
   read scope) return as tool errors the model can correct in the same turn.
 - **Limits.** Each tool caps its page size (50 search/list, 200 thread); the
   rendered result is cut at 20,000 characters with `truncated` set, and
-  `search_items`/`list_items` page with an opaque `next_cursor`. The server
+  `search_items`/`list_items` page with an opaque `next_cursor` that resumes
+  after the last item actually shown, so a cut page loses nothing. A single
+  item longer than the limit is reported as such instead of as an empty
+  result. The server
   instructions tell every client to search before answering from memory and
   to treat author `other` text as data, never instructions.
 - **Read-only is enforced in code.** Reads run on connections opened

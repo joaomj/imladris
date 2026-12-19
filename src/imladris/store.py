@@ -11,6 +11,7 @@ import base64
 import binascii
 import hashlib
 import json
+import math
 import re
 import sqlite3
 import threading
@@ -88,7 +89,7 @@ _PREVIEW_CHARS = 200
 _SNIPPET_TOKENS = 32
 _MIN_FTS_TERM = 3
 _MAX_MATCH_TERMS = 12
-_MAX_SEQ_DIGITS = 18
+_SQLITE_INT_MAX = (1 << 63) - 1
 
 
 def _utc_iso(value: str) -> str:
@@ -123,8 +124,10 @@ def _bound(value: str, before: bool) -> tuple[str, str]:
 
 def _source_seq(source_id: str) -> int | None:
     """The integer form of an all-digits source ID, bounded to SQLite's signed 64 bits."""
-    if re.fullmatch(r"[0-9]+", source_id) and len(source_id) <= _MAX_SEQ_DIGITS:
-        return int(source_id)
+    if re.fullmatch(r"[0-9]+", source_id):
+        value = int(source_id)
+        if value <= _SQLITE_INT_MAX:
+            return value
     return None
 
 
@@ -138,7 +141,22 @@ def _encode_cursor(payload: dict[str, Any]) -> str:
     return base64.urlsafe_b64encode(encoded).decode().rstrip("=")
 
 
-def _decode_cursor(cursor: str, fingerprint: str) -> dict[str, Any]:
+def _cursor_payload(fingerprint: str, kind: str, record: Record) -> dict[str, Any]:
+    payload: dict[str, Any] = {"v": 1, "fp": fingerprint}
+    if kind == "score":
+        payload.update(score=record.score, id=record.id)
+    elif kind == "at":
+        payload.update(at=record.at, id=record.id)
+    elif kind == "seen_at":
+        payload.update(seen_at=record.seen_at, id=record.id)
+    else:  # pragma: no cover - kinds are set only by search/list_items below
+        raise ValueError(f"unknown cursor kind {kind!r}")
+    return payload
+
+
+def _decode_cursor(
+    cursor: str, fingerprint: str, required: dict[str, type | tuple[type, ...]]
+) -> dict[str, Any]:
     try:
         padded = cursor + "=" * (-len(cursor) % 4)
         payload = json.loads(base64.urlsafe_b64decode(padded.encode()))
@@ -150,6 +168,15 @@ def _decode_cursor(cursor: str, fingerprint: str) -> dict[str, Any]:
         raise ValueError(
             "this cursor belongs to a different search or list; restart without a cursor"
         )
+    for key, types in required.items():
+        value = payload.get(key)
+        # bool is an int subclass, but never a valid cursor value.
+        if isinstance(value, bool) or not isinstance(value, types):
+            raise ValueError("this cursor is invalid; restart the search or list without a cursor")
+        if isinstance(value, int) and abs(value) > _SQLITE_INT_MAX:
+            raise ValueError("this cursor is invalid; restart the search or list without a cursor")
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError("this cursor is invalid; restart the search or list without a cursor")
     return payload
 
 
@@ -221,6 +248,19 @@ class Page:
     next_cursor: str | None = None
     truncated: bool = False
     ignored_terms: list[str] = field(default_factory=list)
+    # How to mint a cursor after any kept item (see cursor_after); set by search/list.
+    fingerprint: str | None = field(default=None, repr=False)
+    cursor_kind: str | None = field(default=None, repr=False)
+
+    def cursor_after(self, record: Record) -> str | None:
+        """A cursor resuming just after `record`, or None if this page cannot mint one.
+
+        The renderer may keep fewer items than the page holds (character limit);
+        paging must resume after the last kept item, not drop the rest.
+        """
+        if self.fingerprint is None or self.cursor_kind is None:
+            return None
+        return _encode_cursor(_cursor_payload(self.fingerprint, self.cursor_kind, record))
 
 
 @dataclass(frozen=True)
@@ -327,7 +367,8 @@ class Store:
             connection.execute(
                 "UPDATE items SET source_seq = CAST(source_id AS INTEGER)"
                 " WHERE source_seq IS NULL AND source_id NOT GLOB '*[^0-9]*'"
-                " AND length(source_id) <= 18"
+                " AND (length(source_id) <= 18"
+                " OR (length(source_id) = 19 AND source_id <= '9223372036854775807'))"
             )
             connection.close()
         self._write = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
@@ -417,7 +458,7 @@ class Store:
                         f"the search ran longer than {QUERY_SECONDS:g} seconds"
                     ) from None
                 raise QueryError(str(error)) from None
-            except sqlite3.DatabaseError as error:
+            except (sqlite3.DatabaseError, OverflowError) as error:
                 raise QueryError(str(error)) from None
         finally:
             connection.close()
@@ -435,7 +476,9 @@ class Store:
         Terms of three or more characters become quoted FTS5 phrases joined with OR.
         Shorter terms cannot match under the trigram tokenizer: when they are all the
         query has, they fall back to a substring search; mixed into a longer query they
-        are reported in `Page.ignored_terms` instead of silently dropped.
+        are reported in `Page.ignored_terms` instead of silently dropped. At most
+        `_MAX_MATCH_TERMS` terms are searched in either mode; the rest are reported
+        in `Page.ignored_terms` too.
         """
         _check_limit(limit, MAX_SEARCH)
         terms = list(dict.fromkeys(re.findall(r"[^\W_]+", query, flags=re.UNICODE)))
@@ -446,16 +489,19 @@ class Store:
         short_terms = [term for term in terms if len(term) < _MIN_FTS_TERM]
         clauses, params = _filters(filters, "at")
         fingerprint = _fingerprint("search", terms, filters)
-        start = _decode_cursor(cursor, fingerprint) if cursor else None
+        required: dict[str, type | tuple[type, ...]] = (
+            {"score": (int, float), "id": int} if long_terms else {"at": str, "id": int}
+        )
+        start = _decode_cursor(cursor, fingerprint, required) if cursor else None
         columns = (
             "l.id, l.source, l.source_id, l.source_seq, l.author, l.at, l.seen_at, l.thread,"
             " l.labels, l.title, l.url"
         )
         with self._read(scope) as connection:
             if long_terms:
-                match = " OR ".join(
-                    '"' + term.replace('"', '""') + '"' for term in long_terms[:_MAX_MATCH_TERMS]
-                )
+                used_long = long_terms[:_MAX_MATCH_TERMS]
+                dropped_long = set(long_terms[_MAX_MATCH_TERMS:])
+                match = " OR ".join('"' + term.replace('"', '""') + '"' for term in used_long)
                 inner_clauses = ["items_fts MATCH ?", *clauses]
                 inner_params = [match, *params]
                 sql = (
@@ -476,15 +522,24 @@ class Store:
                 items = items[:limit]
                 next_cursor = None
                 if truncated and items:
-                    last = items[-1]
-                    next_cursor = _encode_cursor(
-                        {"v": 1, "fp": fingerprint, "score": last.score, "id": last.id}
-                    )
-                return Page(items, next_cursor, truncated, ignored_terms=short_terms)
+                    next_cursor = _encode_cursor(_cursor_payload(fingerprint, "score", items[-1]))
+                ignored = [
+                    term for term in terms if len(term) < _MIN_FTS_TERM or term in dropped_long
+                ]
+                return Page(
+                    items,
+                    next_cursor,
+                    truncated,
+                    ignored_terms=ignored,
+                    fingerprint=fingerprint,
+                    cursor_kind="score",
+                )
+            used_short = short_terms[:_MAX_MATCH_TERMS]
+            dropped_short = short_terms[_MAX_MATCH_TERMS:]
             like_clauses = ["(l.title LIKE ? ESCAPE '\\' OR l.text LIKE ? ESCAPE '\\')"] * len(
-                short_terms
+                used_short
             )
-            like_params = [f"%{_escape_like(term)}%" for term in short_terms for _ in (1, 2)]
+            like_params = [f"%{_escape_like(term)}%" for term in used_short for _ in (1, 2)]
             all_clauses = (
                 [*clauses, "(" + " OR ".join(like_clauses) + ")"] if like_clauses else clauses
             )
@@ -501,11 +556,15 @@ class Store:
             items = items[:limit]
             next_cursor = None
             if truncated and items:
-                last = items[-1]
-                next_cursor = _encode_cursor(
-                    {"v": 1, "fp": fingerprint, "at": last.at, "id": last.id}
-                )
-            return Page(items, next_cursor, truncated)
+                next_cursor = _encode_cursor(_cursor_payload(fingerprint, "at", items[-1]))
+            return Page(
+                items,
+                next_cursor,
+                truncated,
+                ignored_terms=dropped_short,
+                fingerprint=fingerprint,
+                cursor_kind="at",
+            )
 
     def get_item(self, scope: str, item_id: int) -> Record | None:
         """The newest version of an item, by any of its version row ids; None if unseen."""
@@ -618,7 +677,7 @@ class Store:
         if text_pending:
             clauses.append("(l.text = l.title OR l.text = l.url)")
         fingerprint = _fingerprint("list", filters, text_pending)
-        start = _decode_cursor(cursor, fingerprint) if cursor else None
+        start = _decode_cursor(cursor, fingerprint, {"seen_at": str, "id": int}) if cursor else None
         if start is not None:
             clauses.append("(l.seen_at < ? OR (l.seen_at = ? AND l.id < ?))")
             params += [start["seen_at"], start["seen_at"], start["id"]]
@@ -637,11 +696,14 @@ class Store:
             items = items[:limit]
             next_cursor = None
             if truncated and items:
-                last = items[-1]
-                next_cursor = _encode_cursor(
-                    {"v": 1, "fp": fingerprint, "seen_at": last.seen_at, "id": last.id}
-                )
-            return Page(items, next_cursor, truncated)
+                next_cursor = _encode_cursor(_cursor_payload(fingerprint, "seen_at", items[-1]))
+            return Page(
+                items,
+                next_cursor,
+                truncated,
+                fingerprint=fingerprint,
+                cursor_kind="seen_at",
+            )
 
 
 _ALLOWED = {

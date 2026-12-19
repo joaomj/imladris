@@ -88,6 +88,9 @@ class ItemDetail(ItemSummary):
     """One item with its full text."""
 
     text: str
+    truncated: bool = Field(
+        default=False, description="The text was cut at the 20,000-character limit"
+    )
 
 
 class SearchOutput(BaseModel):
@@ -98,7 +101,9 @@ class SearchOutput(BaseModel):
     truncated: bool = Field(description="More matches exist beyond the returned items")
     ignored_terms: list[str] = Field(
         default_factory=list,
-        description="Query words under three characters, ignored because longer words matched",
+        description=(
+            "Query words not searched: under three characters, or longer words past the twelfth"
+        ),
     )
 
 
@@ -322,21 +327,42 @@ def build_app(store: Store, tokens: TokenFile, host: str, port: int) -> Starlett
             for record in page.items
         ]
         lines, omitted, cut = _fit(lines, 0)
+        kept = page.items[: len(lines)]
         items = items[: len(lines)]
+        next_cursor = page.next_cursor
+        if cut and omitted and kept:
+            # Resume after the last kept item, so omitted items are not lost.
+            next_cursor = page.cursor_after(kept[-1])
+        elif cut and omitted:
+            next_cursor = None
         output = SearchOutput(
             items=items,
-            next_cursor=None if cut and omitted else page.next_cursor,
+            next_cursor=next_cursor,
             truncated=page.truncated or cut,
             ignored_terms=page.ignored_terms,
         )
-        text = "\n".join(lines) if lines else "No matches in your read scope."
+        if lines:
+            text = "\n".join(lines)
+        elif page.items:
+            text = (
+                f"The first matching item (id {page.items[0].id}) exceeds the "
+                f"{MAX_CHARS:,}-character limit, so nothing is shown here; "
+                "call get_item for it, or narrow the search."
+            )
+        else:
+            text = "No matches in your read scope."
         if page.ignored_terms:
             text += (
-                f"\n(ignored short words: {', '.join(page.ignored_terms)} —"
-                " search with longer words for those)"
+                f"\n(ignored words: {', '.join(page.ignored_terms)} —"
+                " search with the first twelve longer words for those)"
             )
-        if output.truncated:
-            text += "\n(truncated: more matches exist; pass next_cursor back or narrow the search)"
+        if output.truncated and lines:
+            if output.next_cursor:
+                text += (
+                    "\n(truncated: more matches exist; pass next_cursor back or narrow the search)"
+                )
+            else:
+                text += "\n(truncated: more matches exist; narrow the search)"
         _log("search_items", client, started, rows=len(items), cut=output.truncated)
         return _result(output, text)
 
@@ -370,10 +396,16 @@ def build_app(store: Store, tokens: TokenFile, host: str, port: int) -> Starlett
             + (f" {record.title}" if record.title else "")
             + f"\n{record.text or ''}"
         )
-        if len(text) > MAX_CHARS:
+        cut = len(text) > MAX_CHARS
+        if cut:
             text = text[:MAX_CHARS] + "\n(truncated at the character limit)"
-        _log("get_item", client, started, rows=1, cut=len(text) > MAX_CHARS)
-        return _result(_detail(record), text)
+        detail = _detail(record)
+        if cut:
+            detail = detail.model_copy(
+                update={"text": (record.text or "")[:MAX_CHARS], "truncated": True}
+            )
+        _log("get_item", client, started, rows=1, cut=cut)
+        return _result(detail, text)
 
     @server.tool(
         name="get_thread",
@@ -411,8 +443,18 @@ def build_app(store: Store, tokens: TokenFile, host: str, port: int) -> Starlett
         output = ThreadOutput(
             source=source, thread=thread, items=items, truncated=page.truncated or cut
         )
-        text = "\n".join(lines) if lines else "This thread has no items in your read scope."
-        if output.truncated:
+        if lines:
+            text = "\n".join(lines)
+        elif page.items:
+            text = (
+                f"The first item in this thread (id {page.items[0].id}) exceeds the "
+                f"{MAX_CHARS:,}-character limit, so nothing is shown here; "
+                "call get_item for it, or pass around_source_id of a later message "
+                "to move the window."
+            )
+        else:
+            text = "This thread has no items in your read scope."
+        if output.truncated and lines:
             text += "\n(truncated: the thread continues; pass around_source_id to move the window)"
         _log("get_thread", client, started, rows=len(items), cut=output.truncated)
         return _result(output, text)
@@ -481,16 +523,31 @@ def build_app(store: Store, tokens: TokenFile, host: str, port: int) -> Starlett
             for record in page.items
         ]
         lines, omitted, cut = _fit(lines, 0)
+        kept = page.items[: len(lines)]
         items = items[: len(lines)]
+        next_cursor = page.next_cursor
+        if cut and omitted and kept:
+            next_cursor = page.cursor_after(kept[-1])
+        elif cut and omitted:
+            next_cursor = None
         output = ListOutput(
             items=items,
-            next_cursor=None if cut and omitted else page.next_cursor,
+            next_cursor=next_cursor,
             truncated=page.truncated or cut,
         )
-        text = "\n".join(lines) if lines else "No items match in your read scope."
-        if output.truncated and output.next_cursor:
+        if lines:
+            text = "\n".join(lines)
+        elif page.items:
+            text = (
+                f"The first matching item (id {page.items[0].id}) exceeds the "
+                f"{MAX_CHARS:,}-character limit, so nothing is shown here; "
+                "call get_item for it, or narrow the filters."
+            )
+        else:
+            text = "No items match in your read scope."
+        if output.truncated and lines and output.next_cursor:
             text += "\n(truncated: pass next_cursor back for older items)"
-        elif output.truncated:
+        elif output.truncated and lines:
             text += "\n(truncated: narrow the filters for older items)"
         _log("list_items", client, started, rows=len(items), cut=output.truncated)
         return _result(output, text)
