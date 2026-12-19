@@ -1,23 +1,25 @@
 name: AI review
 
+# Reviews a pull request when someone with write access comments `/review` on it.
+
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    branches: ["main"]
+  issue_comment:
+    types: [created]
 
 permissions:
   contents: read
   pull-requests: write
 
-concurrency:
-  group: ai-review-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-
 jobs:
   ai-review:
+    # Other comments skip the job here, so they never queue behind or cancel a
+    # running review.
+    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/review')
+    concurrency:
+      group: ai-review-${{ github.event.issue.number }}
+      cancel-in-progress: true
     uses: joaomj/github-ci/.github/workflows/ai-review.yml@v1
     with:
       ci-ref: "v1"
-      config-ref: "v0.7.2"
     secrets:
       LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
