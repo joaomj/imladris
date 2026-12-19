@@ -14,8 +14,8 @@ serves it to AI agents as an MCP server.
   search through SQLite FTS5.
 - **Two tools.** Agents read with `sql`, read-only SQL. Clients write with
   `append`. More tools come only when a measurement shows they are needed.
-- **An independent service.** Imladris runs on the home server,
-  `joao@minipc-linux`, and is reachable only through the tailnet. Collectors
+- **An independent service.** Imladris runs on the home server
+  and is reachable only through the tailnet. Collectors
   and Finrod are its clients, and none of them opens its database.
 - **No model in the server.** No embeddings, rerankers, query expansion,
   summaries, extracted facts, or wiki. The agent that asks does the

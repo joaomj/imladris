@@ -63,3 +63,6 @@ Thumbs.db
 *.sqlite-*
 .agents/*
 !.agents/plans/
+
+# Local archive data
+data/
