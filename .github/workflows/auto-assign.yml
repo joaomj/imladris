@@ -5,12 +5,14 @@ name: Auto-assign
 # pull_request_target so a fork pull request gets a writable token; the job
 # runs no repository code and installs nothing. Assignment is a
 # notification, not a claim of ownership.
+#
+# Public repositories block pull_request_target by default; each repo needs
+# an Actions policy allowing this event for this workflow file (Settings ->
+# Actions -> Policies, restrict_action_events scoped to auto-assign.yml).
 
 on:
   pull_request_target:
     types: [opened]
-
-permissions: {}
 
 jobs:
   assign:
