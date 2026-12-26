@@ -26,6 +26,8 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
+      - name: Shell scripts
+        run: shellcheck --severity=error deploy/backup-failed deploy/data-backup deploy/data-unlock deploy/pass-read deploy/push deploy/setup deploy/x-setup
       - name: Lint
         run: uv run ruff check src tests extension
       - name: Tests
