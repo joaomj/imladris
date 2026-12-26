@@ -19,12 +19,13 @@ permissions:
   contents: read
   pull-requests: write
 
-concurrency:
-  group: ai-review-${{ github.event.pull_request.number || github.event.issue.number }}
-  cancel-in-progress: true
-
 jobs:
   ai-review:
+    # Concurrency lives at job level: at workflow level it is evaluated before
+    # the `if` below, so any PR comment could cancel a running review.
+    concurrency:
+      group: ai-review-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
     if: >-
       github.event_name == 'pull_request' ||
       (github.event.issue.pull_request &&
