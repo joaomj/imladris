@@ -1,0 +1,33 @@
+name: Auto-assign
+
+# Assign every opened pull request to the maintainer.
+#
+# pull_request_target so a fork pull request gets a writable token; the job
+# runs no repository code and installs nothing. Assignment is a
+# notification, not a claim of ownership.
+#
+# Public repositories block pull_request_target by default; each repo needs
+# an Actions policy allowing this event for this workflow file (Settings ->
+# Actions -> Policies, restrict_action_events scoped to auto-assign.yml).
+
+on:
+  pull_request_target:
+    types: [opened]
+
+jobs:
+  assign:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Assign the maintainer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          ASSIGNEE: joaomj
+        shell: bash
+        run: |
+          gh api --method POST "repos/${GH_REPO}/issues/${NUMBER}/assignees" \
+            -f "assignees[]=${ASSIGNEE}" --jq '.assignees[].login'
