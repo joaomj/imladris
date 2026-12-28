@@ -20,9 +20,12 @@ serves it to AI agents as an MCP server.
 - **An independent service.** Imladris runs on the home server
   and is reachable only through the tailnet. Collectors
   and Finrod are its clients, and none of them opens its database.
-- **No model in the server.** No embeddings, rerankers, query expansion,
-  summaries, extracted facts, or wiki. The agent that asks does the
-  reasoning: it chooses words, translates them, and joins by time.
+- **No model in the server.** No embeddings, rerankers, summaries, extracted
+  facts, or wiki, and no answer-writing here: retrieval is deterministic.
+  The server owns its own search complexity, though — query cleanup (filler
+  words out, synonyms in), relative dates, and passage width are the
+  server's job (see `recall`), so a small model only has to ask the question.
+  Frontier agents still get the plain tools and do their own reasoning.
 - **Python**, with the official MCP Python SDK over streamable HTTP.
 
 ## Why
@@ -110,16 +113,25 @@ Rules:
 
 ## Tools
 
-### Reading: `search_items`, `get_item`, `get_thread`, `list_items`
+### Reading: `search_items`, `recall`, `get_item`, `get_thread`, `list_items`
 
 Typed MCP tools over the store; no tool accepts SQL.
 
-- **`search_items(query, …)`** tokenizes the query server-side, joins terms of
-  three or more characters as quoted FTS5 phrases with OR, and ranks with
-  `bm25`. Shorter terms fall back to substring search when they are the whole
-  query, and are reported as ignored when mixed into a longer one. At most
-  twelve terms are searched; the rest are reported as ignored too. It returns
-  passages, never full text, from the newest version of each item.
+- **`recall(query, saved_only=false, limit=5)`** is the one-call tool for small
+  models: ask in plain words and get wide, labelled passages back, ready to
+  answer from without a follow-up `get_item`. The query is cleaned server-side
+  (see below); `saved_only` restricts to `author='other'` rows. The caller's
+  read scope still decides what is reachable at all.
+- **`search_items(query, …)`** cleans the query server-side first: relative
+  dates ("last week", "last month") become `at` filters the caller did not set,
+  filler words are dropped, and a small hand-built synonym table expands what
+  was actually asked (core terms first, so expansion never spends the term
+  budget). It then joins terms of three or more characters as quoted FTS5
+  phrases with OR and ranks with `bm25`. Shorter terms (acronyms, units) are
+  searched by substring — alone, or unioned after the FTS hits when mixed into
+  a longer query. At most twelve terms are searched; the rest are reported as
+  ignored. It returns passages, never full text, from the newest version of
+  each item.
 - **`get_item(id)`** returns one item's full text; an older version's id
   resolves to its newest version. An id outside the caller's read scope reads
   exactly like an id that does not exist. Both renderings are cut at the

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -126,7 +127,7 @@ def test_search_ignores_accents_and_word_endings(served: dict[str, Any]) -> None
     assert found("喝咖啡") == ["2"]
 
 
-def test_search_short_terms_fall_back_to_substring_and_mixed_terms_are_reported(
+def test_search_short_terms_fall_back_to_substring_and_mixed_terms_are_searched(
     served: dict[str, Any],
 ) -> None:
     _call(served, "finrod", "append", {"items": [_item(text="o meu dente")]})
@@ -136,7 +137,42 @@ def test_search_short_terms_fall_back_to_substring_and_mixed_terms_are_reported(
     assert [item["source_id"] for item in short["items"]] == ["1"]
 
     mixed = _call(served, "reader", "search_items", {"query": "dente eu"})
-    assert mixed["ignored_terms"] == ["eu"]
+    assert [item["source_id"] for item in mixed["items"]] == ["1"]
+    assert mixed["ignored_terms"] == []
+
+
+def test_recall_cleans_expands_and_dates_the_question_server_side(
+    served: dict[str, Any],
+) -> None:
+    now = datetime.now(UTC)
+    recent = (now - timedelta(days=3)).isoformat()
+    old = (now - timedelta(days=60)).isoformat()
+    _call(
+        served,
+        "finrod",
+        "append",
+        {
+            "items": [
+                _item(source_id="1", at=recent, text="my new job pays well"),
+                _item(source_id="2", at=old, text="my old job was fine"),
+                _item(source_id="3", at=recent, text="dentist on Tuesday"),
+                _item(
+                    source="finrod",
+                    source_id="4",
+                    author="me",
+                    at=recent,
+                    text="my private job note",
+                ),
+            ]
+        },
+    )
+    # Filler words and the question shape do not matter; "job" expands to "work"
+    # and "last week" bounds the date, so only the recent mentioning job item wins.
+    page = _call(served, "reader", "recall", {"query": "what did I say about my job last week?"})
+    assert {item["source_id"] for item in page["items"]} == {"1", "4"}
+    # saved_only restricts to author 'other', so the owner's own note stays out.
+    saved = _call(served, "reader", "recall", {"query": "job", "saved_only": True})
+    assert "4" not in {item["source_id"] for item in saved["items"]}
 
 
 def test_search_treats_quotes_and_operators_as_words(served: dict[str, Any]) -> None:
@@ -414,8 +450,8 @@ def test_search_reports_terms_past_twelve(served: dict[str, Any]) -> None:
         "append",
         {
             "items": [
-                _item(source_id="3", text="a", labels=["shortlabel"]),
-                _item(source_id="4", text="m", labels=["shortlabel"]),
+                _item(source_id="3", text="b", labels=["shortlabel"]),
+                _item(source_id="4", text="o", labels=["shortlabel"]),
             ]
         },
     )
@@ -423,10 +459,10 @@ def test_search_reports_terms_past_twelve(served: dict[str, Any]) -> None:
         served,
         "reader",
         "search_items",
-        {"query": "a b c d e f g h i j k l m", "label": "shortlabel"},
+        {"query": "b c d e f g h j k l m n o", "label": "shortlabel"},
     )
     assert [item["source_id"] for item in short["items"]] == ["3"]
-    assert short["ignored_terms"] == ["m"]
+    assert short["ignored_terms"] == ["o"]
 
 
 def test_client_list_items_refuses_a_truncated_page_without_a_cursor() -> None:
@@ -519,8 +555,15 @@ def test_tool_catalog_has_no_sql_and_carries_schemas_and_annotations(
     tools, instructions = anyio.run(run)
     by_name = {tool.name: tool for tool in tools}
 
-    assert set(by_name) == {"search_items", "get_item", "get_thread", "list_items", "append"}
-    for name in ("search_items", "get_item", "get_thread", "list_items"):
+    assert set(by_name) == {
+        "search_items",
+        "recall",
+        "get_item",
+        "get_thread",
+        "list_items",
+        "append",
+    }
+    for name in ("search_items", "recall", "get_item", "get_thread", "list_items"):
         assert by_name[name].output_schema is not None, name
         assert by_name[name].annotations.read_only_hint is True, name
         assert by_name[name].annotations.open_world_hint is False, name

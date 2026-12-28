@@ -18,7 +18,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -89,6 +89,39 @@ _PREVIEW_CHARS = 200
 _SNIPPET_TOKENS = 32
 _MIN_FTS_TERM = 3
 _MAX_MATCH_TERMS = 12
+# Filler words in a natural question carry no search signal; dropping them
+# server-side keeps the real terms (and the 12-term budget) for content.
+_STOPWORDS = frozenset(
+    [
+        "what", "when", "where", "who", "whom", "which", "why", "how", "was", "were",
+        "are", "is", "did", "does", "do", "done", "have", "has", "had", "the", "and",
+        "that", "this", "those", "these", "with", "about", "from", "into", "been", "being",
+        "tell", "please", "remember", "again", "lately", "know", "said", "i", "me", "my",
+        "we", "you", "your", "he", "she", "they", "it", "am", "an", "a", "of", "to", "in",
+        "on", "at", "for", "or",
+    ]
+)
+_MAX_SNIPPET_TOKENS = 500
+# Small hand-built synonym groups: the asking model should not have to guess
+# the stored wording, and no learned component belongs in retrieval.
+_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "job": ("work", "employment"),
+    "work": ("job", "employment"),
+    "buy": ("purchase", "bought"),
+    "bought": ("buy", "purchase"),
+    "car": ("automobile", "vehicle"),
+    "trip": ("travel", "travelled", "traveled"),
+    "travel": ("trip", "travelled", "traveled"),
+    "house": ("home",),
+    "home": ("house",),
+    "cost": ("price", "money"),
+    "price": ("cost", "money"),
+    "doctor": ("physician",),
+    "kid": ("child",),
+    "child": ("kid",),
+    "dog": ("puppy",),
+    "diet": ("vegetarian", "vegan", "food"),
+}
 _SQLITE_INT_MAX = (1 << 63) - 1
 
 
@@ -120,6 +153,138 @@ def _bound(value: str, before: bool) -> tuple[str, str]:
             return "<", _format_utc(day + timedelta(days=1))
         return ">=", _format_utc(day)
     return ("<=" if before else ">="), _utc_iso(value)
+
+
+def _relative_window(query_lower: str, now: datetime) -> tuple[str | None, str | None, str]:
+    """Relative date phrases in a query become an `at` window.
+
+    Returns (after, before, query with the phrase removed). `before` is a bare
+    date, which `_bound` reads as end-of-day, so whole days stay whole.
+    """
+    day = now.date()
+    first = day.replace(day=1)
+    prev_first = (first - timedelta(days=1)).replace(day=1)
+    windows: list[tuple[str, str, str | None]] = [
+        ("last month", prev_first.isoformat(), first.isoformat()),
+        ("last year", f"{day.year - 1}-01-01", f"{day.year}-01-01"),
+        ("yesterday", (day - timedelta(days=1)).isoformat(), day.isoformat()),
+        ("today", day.isoformat(), None),
+        ("last week", (day - timedelta(days=7)).isoformat(), None),
+        ("this week", (day - timedelta(days=7)).isoformat(), None),
+    ]
+    for phrase, after, before in windows:
+        if phrase in query_lower:
+            return after, before, query_lower.replace(phrase, " ", 1)
+    return None, None, query_lower
+
+
+def _prepare_query(query: str) -> tuple[list[str], str | None, str | None]:
+    """Clean a natural question into search terms plus a relative-date window.
+
+    Lowercases, drops filler words, expands synonyms (core terms first, so
+    expansion never pushes a asked-for word past the term budget), and
+    turns phrases like "last month" into date bounds. Falls back to the
+    raw words when cleaning would leave nothing.
+    """
+    after, before, lowered = _relative_window(query.lower(), datetime.now(UTC))
+    found = list(dict.fromkeys(re.findall(r"[^\W_]+", lowered, flags=re.UNICODE)))
+    core = [term for term in found if term not in _STOPWORDS]
+    if not core:
+        core = found
+    extra: list[str] = []
+    for term in core:
+        for synonym in _SYNONYMS.get(term, ()):
+            if synonym not in core and synonym not in extra:
+                extra.append(synonym)
+    return [*core, *extra], after, before
+
+
+def _fts_page(  # noqa: PLR0913, PLR0917
+    connection: sqlite3.Connection,
+    columns: str,
+    clauses: list[str],
+    params: list[Any],
+    long_terms: list[str],
+    short_terms: list[str],
+    snippet_tokens: int,
+    start: dict[str, Any] | None,
+    fingerprint: str,
+    terms: list[str],
+    limit: int,
+) -> Page:
+    """The FTS branch of `search`: ranked hits, short terms unioned after them."""
+    used_long = long_terms[:_MAX_MATCH_TERMS]
+    dropped_long = set(long_terms[_MAX_MATCH_TERMS:])
+    used_short = short_terms[:_MAX_MATCH_TERMS]
+    dropped_short = set(short_terms[_MAX_MATCH_TERMS:])
+    match = " OR ".join('"' + term.replace('"', '""') + '"' for term in used_long)
+    inner_clauses = ["items_fts MATCH ?", *clauses]
+    inner_params = [match, *params]
+    fts_sql = (
+        f"SELECT {columns},"
+        f" snippet(items_fts, 1, '', '', '…', {snippet_tokens}) AS snippet,"
+        " bm25(items_fts) AS score"
+        f" FROM items_fts JOIN latest AS l ON l.id = items_fts.rowid"
+        f"{_where(inner_clauses)}"
+    )
+    extra_params: list[Any] = []
+    if used_short:
+        short_sql, extra_params = _short_union_sql(
+            columns, used_short, clauses, params, inner_clauses, inner_params
+        )
+        fts_sql = f"{fts_sql} UNION ALL {short_sql}"
+    sql = f"SELECT * FROM ({fts_sql})"
+    outer, outer_params = [], []
+    if start is not None:
+        outer = ["score > ? OR (score = ? AND id > ?)"]
+        outer_params = [start["score"], start["score"], start["id"]]
+    sql += _where(outer) + " ORDER BY score, id LIMIT ?"
+    rows = connection.execute(
+        sql, [*inner_params, *extra_params, *outer_params, limit + 1]
+    ).fetchall()
+    items = [_record(row) for row in rows]
+    truncated = len(items) > limit
+    items = items[:limit]
+    next_cursor = None
+    if truncated and items:
+        next_cursor = _encode_cursor(_cursor_payload(fingerprint, "score", items[-1]))
+    ignored = [term for term in terms if term in dropped_long or term in dropped_short]
+    return Page(
+        items,
+        next_cursor,
+        truncated,
+        ignored_terms=ignored,
+        fingerprint=fingerprint,
+        cursor_kind="score",
+    )
+
+
+def _short_union_sql(  # noqa: PLR0913, PLR0917
+    columns: str,
+    short_terms: list[str],
+    clauses: list[str],
+    params: list[Any],
+    inner_clauses: list[str],
+    inner_params: list[Any],
+) -> tuple[str, list[Any]]:
+    """Substring branch for short terms, unioned after the FTS hits (score 0.0).
+
+    Acronyms and units cannot match the trigram index; searching them by
+    substring keeps them from being silently dropped when mixed into a
+    longer query, without duplicating any FTS hit.
+    """
+    like = " OR ".join(
+        "(l.title LIKE ? ESCAPE '\\' OR l.text LIKE ? ESCAPE '\\')" for _ in short_terms
+    )
+    like_params = [f"%{_escape_like(term)}%" for term in short_terms for _ in (1, 2)]
+    sql = (
+        f"SELECT {columns}, substr(l.text, 1, {_PREVIEW_CHARS}) AS snippet,"
+        f" 0.0 AS score FROM latest AS l{_where([*clauses, f'({like})'])}"
+        " AND l.id NOT IN (SELECT l.id FROM items_fts"
+        " JOIN latest AS l ON l.id = items_fts.rowid"
+        f"{_where(inner_clauses)})"
+    )
+    return sql, [*params, *like_params, *inner_params]
 
 
 def _source_seq(source_id: str) -> int | None:
@@ -463,28 +628,39 @@ class Store:
         finally:
             connection.close()
 
-    def search(
+    def search(  # noqa: PLR0913, PLR0917
         self,
         scope: str,
         query: str,
         filters: ItemFilters | None = None,
         limit: int = 10,
         cursor: str | None = None,
+        snippet_tokens: int = _SNIPPET_TOKENS,
     ) -> Page:
         """Full-text search over the latest items, best matches first, passages only.
 
-        Terms of three or more characters become quoted FTS5 phrases joined with OR.
-        Shorter terms cannot match under the trigram tokenizer: when they are all the
-        query has, they fall back to a substring search; mixed into a longer query they
-        are reported in `Page.ignored_terms` instead of silently dropped. At most
+        The query is cleaned server-side (`_prepare_query`): filler words dropped,
+        synonyms expanded, relative dates ("last month") turned into filters the
+        caller did not set. Terms of three or more characters become quoted FTS5
+        phrases joined with OR. Shorter terms cannot match under the trigram
+        tokenizer, so they are searched by substring instead — alone, or unioned
+        after the FTS hits when mixed in — and only reported in
+        `Page.ignored_terms` once they pass the term budget. At most
         `_MAX_MATCH_TERMS` terms are searched in either mode; the rest are reported
-        in `Page.ignored_terms` too.
+        in `Page.ignored_terms` too. `snippet_tokens` widens each passage
+        (the `recall` tool asks for more than the default).
         """
         _check_limit(limit, MAX_SEARCH)
-        terms = list(dict.fromkeys(re.findall(r"[^\W_]+", query, flags=re.UNICODE)))
+        if not 1 <= snippet_tokens <= _MAX_SNIPPET_TOKENS:
+            raise ValueError(f"snippet_tokens must be between 1 and {_MAX_SNIPPET_TOKENS}")
+        terms, rel_after, rel_before = _prepare_query(query)
         if not terms:
             raise ValueError("the search query is empty; give one or more words to search for")
         filters = filters or ItemFilters()
+        if rel_after is not None and filters.after is None:
+            filters = replace(filters, after=rel_after)
+        if rel_before is not None and filters.before is None:
+            filters = replace(filters, before=rel_before)
         long_terms = [term for term in terms if len(term) >= _MIN_FTS_TERM]
         short_terms = [term for term in terms if len(term) < _MIN_FTS_TERM]
         clauses, params = _filters(filters, "at")
@@ -499,40 +675,18 @@ class Store:
         )
         with self._read(scope) as connection:
             if long_terms:
-                used_long = long_terms[:_MAX_MATCH_TERMS]
-                dropped_long = set(long_terms[_MAX_MATCH_TERMS:])
-                match = " OR ".join('"' + term.replace('"', '""') + '"' for term in used_long)
-                inner_clauses = ["items_fts MATCH ?", *clauses]
-                inner_params = [match, *params]
-                sql = (
-                    f"SELECT * FROM (SELECT {columns},"
-                    f" snippet(items_fts, 1, '', '', '…', {_SNIPPET_TOKENS}) AS snippet,"
-                    " bm25(items_fts) AS score"
-                    f" FROM items_fts JOIN latest AS l ON l.id = items_fts.rowid"
-                    f"{_where(inner_clauses)})"
-                )
-                outer, outer_params = [], []
-                if start is not None:
-                    outer = ["score > ? OR (score = ? AND id > ?)"]
-                    outer_params = [start["score"], start["score"], start["id"]]
-                sql += _where(outer) + " ORDER BY score, id LIMIT ?"
-                rows = connection.execute(sql, [*inner_params, *outer_params, limit + 1]).fetchall()
-                items = [_record(row) for row in rows]
-                truncated = len(items) > limit
-                items = items[:limit]
-                next_cursor = None
-                if truncated and items:
-                    next_cursor = _encode_cursor(_cursor_payload(fingerprint, "score", items[-1]))
-                ignored = [
-                    term for term in terms if len(term) < _MIN_FTS_TERM or term in dropped_long
-                ]
-                return Page(
-                    items,
-                    next_cursor,
-                    truncated,
-                    ignored_terms=ignored,
-                    fingerprint=fingerprint,
-                    cursor_kind="score",
+                return _fts_page(
+                    connection,
+                    columns,
+                    clauses,
+                    params,
+                    long_terms,
+                    short_terms,
+                    snippet_tokens,
+                    start,
+                    fingerprint,
+                    terms,
+                    limit,
                 )
             used_short = short_terms[:_MAX_MATCH_TERMS]
             dropped_short = short_terms[_MAX_MATCH_TERMS:]
@@ -565,6 +719,17 @@ class Store:
                 fingerprint=fingerprint,
                 cursor_kind="at",
             )
+
+    def recall(
+        self, scope: str, query: str, saved_only: bool = False, limit: int = 5
+    ) -> Page:
+        """One-call, answer-ready recall for small models: cleaned query, wide passages.
+
+        `saved_only` restricts to what the owner saved (`author='other'`); the
+        caller's read scope already decides what is reachable at all.
+        """
+        filters = ItemFilters(author="other") if saved_only else None
+        return self.search(scope, query, filters, limit=limit, snippet_tokens=120)
 
     def get_item(self, scope: str, item_id: int) -> Record | None:
         """The newest version of an item, by any of its version row ids; None if unseen."""
