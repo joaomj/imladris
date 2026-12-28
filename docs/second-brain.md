@@ -117,6 +117,15 @@ Rules:
 
 Typed MCP tools over the store; no tool accepts SQL.
 
+> **Future work (2026-12-28):** the query cleanup above is deliberately
+> provisional. The stopword list, synonym table, and relative-date phrases
+> are hardcoded and brittle — they only cover phrasings someone wrote down.
+> Before extending those lists, replace them with a general mechanism:
+> meaning-based (embedding) matching computed at append time, hybrid
+> keyword+meaning ranking measured on a golden set, and maintained
+> stemming/date-parsing libraries. Until then, do not grow the hardcoded
+> lists case by case.
+
 - **`recall(query, saved_only=false, limit=5)`** is the one-call tool for small
   models: ask in plain words and get wide, labelled passages back, ready to
   answer from without a follow-up `get_item`. The query is cleaned server-side

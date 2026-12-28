@@ -91,6 +91,8 @@ _MIN_FTS_TERM = 3
 _MAX_MATCH_TERMS = 12
 # Filler words in a natural question carry no search signal; dropping them
 # server-side keeps the real terms (and the 12-term budget) for content.
+# NOTE(2026-12-28): these lists are provisional hardcoded stopgaps; see
+# "Future work" in docs/second-brain.md before extending them.
 _STOPWORDS = frozenset(
     [
         "what", "when", "where", "who", "whom", "which", "why", "how", "was", "were",
