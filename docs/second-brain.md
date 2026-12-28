@@ -54,7 +54,7 @@ points the same way:
 | The owner's messages to Finrod, including transcribed voice notes | `me` | Finrod | home server |
 | Finrod's answers | `finrod` | Finrod | home server |
 | Bookmarked X posts | `other` | X collector | home server |
-| Saved web pages (Brave Reading List) | `other` | Brave extension, then the web fetcher | Brave on the Mac mini, then the home server |
+| Saved web pages (Brave Reading List) | `other` | Brave extension, then the web fetcher | Brave on the Mac mini and the Vivobook, then the home server |
 
 On 6 December 2026 the archive held 637 posts in 14 folders and 60 saved
 pages, about 2.2 million characters of text.
@@ -171,7 +171,7 @@ Adds a batch of items.
 | Finrod | `finrod` | `trusted`: its memory | `finrod:me`, `finrod:finrod`, `finrod:other`, `chatgpt:me`, `chatgpt:other`: each message after it is committed, and the ChatGPT import |
 | Finrod | `finrod-library` | `all`: what the owner saved | no |
 | X collector | `x-collector` | `all`: which posts are stored | `x:other` |
-| Brave extension | `brave` | no | `web:other` |
+| Brave extension | `brave` (Mac mini), `brave-vivobook` (Vivobook) | no | `web:other` |
 | Web fetcher | `web-fetcher` | `all`: which saved pages have no text | `web:other` |
 | Coding agents | one each | `all` | no |
 
@@ -249,7 +249,8 @@ Imladris itself never contacts the internet, so it has no egress to guard.
   encrypted files leave the server. A restore needs the copy and the
   passphrase, so the passphrase is also kept offline. A failed backup
   reaches the owner in Element through Finrod.
-- On the Mac mini, only the Brave extension remains.
+- The Brave extension runs on the Mac mini and on the Vivobook. Each
+  install uses its own write-only token.
 
 ## Collectors
 
@@ -272,10 +273,15 @@ the tools and the collectors that use them is tested together.
   shows every day the extension ran. The options page shows the last run
   and its result, and the toolbar badge shows `!` while it failed. It runs only while desktop
   Brave is open; entries saved on a phone arrive through Brave Sync.
-  Bookmarks are not collected. To install it, create a write-only token
-  (`imladris token-add brave --access write`), load `extension/` with Load
-  unpacked in `brave://extensions`, and fill in its options: the Imladris
-  URL, the token, and the save time of the newest page Imladris holds.
+  Bookmarks are not collected. Two installs run today: `brave` on the Mac
+  mini and `brave-vivobook` on the Vivobook. Brave Sync can put the same
+  page in both Reading Lists. The second send is skipped because `append`
+  is idempotent. To install it, create a write-only token per machine
+  (`imladris token-add brave-vivobook --access write --writes web:other`),
+  load `extension/` with Load unpacked in `brave://extensions`, and fill in
+  its options: the Imladris URL, the token, and the save time of the newest
+  page Imladris holds. On Linux, a `--load-extension` flag in the desktop
+  launcher also loads it at every start from that launcher.
 - **Web fetcher**, daily. It asks Imladris which saved pages have only their
   title as text, gets their text from Exa, and appends it as a new version
   of the item. X and Reddit links are not fetched. Exa sees each saved URL.

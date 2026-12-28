@@ -86,6 +86,7 @@ $imladris token-set finrod --reads trusted \
   --writes finrod:me,finrod:finrod,finrod:other,chatgpt:me,chatgpt:other --tokens $tokens
 $imladris token-set x-collector --reads all --writes x:other --tokens $tokens
 $imladris token-set brave --writes web:other --tokens $tokens
+$imladris token-set brave-vivobook --writes web:other --tokens $tokens
 $imladris token-set web-fetcher --reads all --writes web:other --tokens $tokens
 ```
 
@@ -97,10 +98,14 @@ $imladris token-add finrod-library --access read --reads all --tokens $tokens
 
 ## Install the Brave extension
 
-1. On the server, create a write-only token:
+Install the extension on each desktop that saves pages to the Reading
+List. Give each install its own write-only token. The Mac mini token is
+`brave`. The Vivobook token is `brave-vivobook`.
+
+1. On the server, create a write-only token for this machine:
 
    ```bash
-   ~/.local/share/imladris/src/.venv/bin/imladris token-add brave --access write --writes web:other \
+   ~/.local/share/imladris/src/.venv/bin/imladris token-add brave-vivobook --access write --writes web:other \
      --tokens ~/.local/share/imladris/data/tokens.json
    ```
 
@@ -110,6 +115,12 @@ $imladris token-add finrod-library --access read --reads all --tokens $tokens
    (`http://<server tailnet address>:8765/mcp`), the token, and the save time
    of the newest page Imladris holds. The extension sends only pages saved
    after that time.
+
+On Linux, a `--load-extension` flag loads the extension for that launch
+only. To keep it, copy `/usr/share/applications/brave-browser.desktop` to
+`~/.local/share/applications/` and add
+`--load-extension=<path to extension/>` to each `Exec` line. Start Brave
+from that launcher. The Vivobook uses this setup.
 
 To check the extension, open its options page, which shows the last run and
 its result, or read the server's log:
