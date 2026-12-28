@@ -191,9 +191,9 @@ Adds a batch of items.
 | --- | --- | --- | --- |
 | Finrod | `finrod` | `trusted`: its memory | `finrod:me`, `finrod:finrod`, `finrod:other`, `chatgpt:me`, `chatgpt:other`: each message after it is committed, and the ChatGPT import |
 | Finrod | `finrod-library` | `all`: what the owner saved | no |
-| X collector | `x-collector` | `all`: which posts are stored | `x:other` |
+| X collector | `x-collector` | `source:x`: which posts are stored | `x:other` |
 | Brave extension | `brave` (Mac mini), `brave-vivobook` (Vivobook) | no | `web:other` |
-| Web fetcher | `web-fetcher` | `all`: which saved pages have no text | `web:other` |
+| Web fetcher | `web-fetcher` | `source:web`: which saved pages have no text | `web:other` |
 | Coding agents | one each | `all` | no |
 
 - A collector asks Imladris what it already holds instead of keeping a
@@ -223,15 +223,18 @@ client is the reference monitor for its own actions.
 
 - **`author` is the trust label.** `me` and `finrod` are trusted; `other`
   is not. A row is never relabeled: rows are never edited.
-- **Read scopes per token.** A token reads with scope `all` or `trusted`. A
-  `trusted` query runs on a separate file, `<db>-trusted.sqlite`, that holds
-  only the rows by `me` and `finrod`, with the same tables, view, and index.
-  A query cannot reach other rows however it is written, because they are
+- **Read scopes per token.** A token reads with scope `all`, `trusted`, or
+  `source:<source>` (such as `source:x`). A `trusted` query runs on a
+  separate file, `<db>-trusted.sqlite`, that holds only the rows by `me`
+  and `finrod`; a `source:x` query runs on `<db>-source-x.sqlite`, that
+  holds only X posts — with the same tables, view, and index in each. A
+  query cannot reach other rows however it is written, because they are
   not in the file it opens. This is row-level security by physical
   separation: a filtered replica, derived from the main file like a
-  materialized view. Imladris copies trusted rows into it after each
-  `append`, and at start copies whatever is missing, so a crash between the
-  two writes converges on the next start, and deleting the file rebuilds it.
+  materialized view. Imladris copies a replica's rows into it after each
+  `append`, for `trusted` also at start and for a source replica also on
+  its first use, so a crash between the two writes converges on the next
+  start or use, and deleting the file rebuilds it.
 - **Write rules per token.** A token lists the pairs of `source` and
   `author` it may write, such as `x:other` for the X collector. An item
   outside the list rejects the whole batch. A collector of other people's

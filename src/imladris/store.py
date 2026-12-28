@@ -67,9 +67,30 @@ END;
 # Rows that a token with the `trusted` read scope sees. Everything else was written by
 # strangers, or by a model from their text.
 TRUSTED_AUTHORS = ("me", "finrod")
-READ_SCOPES = ("all", "trusted")
 _SOURCES = ("finrod", "x", "web", "paper")
 _AUTHORS = ("me", "finrod", "other")
+
+
+def valid_read_scope(scope: Any) -> bool:
+    """A read scope: `all`, `trusted`, or `source:<source>` (that source's replica)."""
+    return scope in ("all", "trusted") or (
+        isinstance(scope, str)
+        and scope.startswith("source:")
+        and scope.removeprefix("source:") in _SOURCES
+    )
+
+
+def _scope_where(scope: str) -> tuple[str, tuple[Any, ...]]:
+    """The rows of a replica scope, as a WHERE clause and its parameters."""
+    if scope == "trusted":
+        return "author IN (?, ?)", TRUSTED_AUTHORS
+    return "source = ?", (scope.removeprefix("source:"),)
+
+
+def _scope_alias(scope: str) -> str:
+    return scope.replace(":", "_")
+
+
 _COLUMNS = (
     "id, source, source_id, source_seq, author, at, seen_at, thread, labels, title, url, text,"
     " raw, sha256, client"
@@ -514,16 +535,30 @@ def _where(clauses: list[str]) -> str:
 class Store:
     """Holds the one write connection. Reads open their own read-only connection.
 
-    The trusted rows are copied to a second file, the replica that `trusted` reads open, so
-    such a read cannot reach other rows however its query is written. The replica is derived:
-    it is brought up to date at start and after each append, and deleting it rebuilds it.
+    Each narrower scope's rows are copied to a replica file that its reads open, so
+    such a read cannot reach other rows however its query is written. A replica is derived:
+    trusted is brought up to date at start and after each append, a source replica on its
+    first use and after each append, and deleting a replica rebuilds it at the next start.
     """
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self.trusted_path = path.with_name(f"{path.stem}-trusted{path.suffix}")
+        self._lock = threading.RLock()
+        self._replicas: dict[str, Path] = {}
+        self._attached: dict[str, str] = {}
         for file in (self.trusted_path, path):
-            connection = sqlite3.connect(file, isolation_level=None)
+            self._init_file(file)
+        self._write = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self._write.execute("PRAGMA busy_timeout = 5000")
+        self._attach("trusted", self.trusted_path)
+        with self._lock:
+            self._copy("trusted")
+
+    @staticmethod
+    def _init_file(file: Path) -> None:
+        connection = sqlite3.connect(file, isolation_level=None)
+        try:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.executescript(SCHEMA + _TRIGGERS)
             columns = {row[1] for row in connection.execute("PRAGMA table_info(items)")}
@@ -537,22 +572,38 @@ class Store:
                 " AND (length(source_id) <= 18"
                 " OR (length(source_id) = 19 AND source_id <= '9223372036854775807'))"
             )
+        finally:
             connection.close()
-        self._write = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
-        self._write.execute("PRAGMA busy_timeout = 5000")
-        self._write.execute("ATTACH DATABASE ? AS trusted", (str(self.trusted_path),))
-        self._lock = threading.Lock()
-        with self._lock:
-            self._copy_trusted()
 
-    def _copy_trusted(self) -> None:
-        """Copy the trusted rows the replica lacks, in one transaction; a repeat adds nothing."""
+    def _attach(self, scope: str, path: Path) -> None:
+        alias = _scope_alias(scope)
+        self._write.execute(f"ATTACH DATABASE ? AS {alias}", (str(path),))
+        self._attached[scope] = alias
+        self._replicas[scope] = path
+
+    def _ensure_replica(self, scope: str) -> Path:
+        """The file for `scope`, created and brought up to date on first use."""
+        with self._lock:
+            if scope in self._replicas:
+                return self._replicas[scope]
+            replica = scope.replace(":", "-")
+            path = self.path.with_name(f"{self.path.stem}-{replica}{self.path.suffix}")
+            self._init_file(path)
+            self._attach(scope, path)
+            self._copy(scope)
+            return path
+
+    def _copy(self, scope: str) -> None:
+        """Copy the rows of `scope` the replica lacks, in one transaction; a repeat adds nothing."""
+        where, params = _scope_where(scope)
+        alias = self._attached[scope]
         self._write.execute("BEGIN IMMEDIATE")
         try:
             self._write.execute(
-                f"INSERT INTO trusted.items ({_COLUMNS}) SELECT {_COLUMNS} FROM main.items"
-                f" WHERE author IN {TRUSTED_AUTHORS!r}"
-                " AND id > (SELECT coalesce(max(id), 0) FROM trusted.items) ORDER BY id"
+                f"INSERT INTO {alias}.items ({_COLUMNS}) SELECT {_COLUMNS} FROM main.items"
+                f" WHERE ({where})"
+                f" AND id > (SELECT coalesce(max(id), 0) FROM {alias}.items) ORDER BY id",
+                params,
             )
         except BaseException:
             self._write.execute("ROLLBACK")
@@ -599,16 +650,18 @@ class Store:
                 self._write.execute("ROLLBACK")
                 raise
             self._write.execute("COMMIT")
-            # A crash before this copy leaves the replica behind until the next start.
-            self._copy_trusted()
+            # A crash before this copy leaves a replica behind until its next copy: at the
+            # next start for trusted, on first use for a source replica created since.
+            for scope in list(self._replicas):
+                self._copy(scope)
         return AppendResult(added=added, skipped=len(rows) - added)
 
     @contextmanager
     def _read(self, scope: str) -> Iterator[sqlite3.Connection]:
         """A read-only connection on the file for `scope`, bounded in time and size."""
-        if scope not in READ_SCOPES:
+        if not valid_read_scope(scope):
             raise ValueError(f"unknown read scope {scope!r}")
-        path = self.trusted_path if scope == "trusted" else self.path
+        path = self.path if scope == "all" else self._ensure_replica(scope)
         connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
         try:
             connection.row_factory = sqlite3.Row

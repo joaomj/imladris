@@ -670,6 +670,38 @@ def test_a_trusted_reader_sees_only_trusted_rows_through_every_tool(served: dict
     assert len(everything["items"]) == ALL_ROWS
 
 
+def test_a_source_reader_sees_only_its_source_through_every_tool(served: dict[str, Any]) -> None:
+    _trust_mix(served)
+    private_id = next(
+        item["id"]
+        for item in _call(served, "reader", "list_items", {})["items"]
+        if item["author"] == "me"
+    )
+
+    searched = _call(served, "collector", "search_items", {"query": "dentista"})
+    listed = _call(served, "collector", "list_items", {})
+    threaded = _call(served, "collector", "get_thread", {"source": "finrod", "thread": "42"})
+    fetched = _call(served, "collector", "get_item", {"item_id": private_id})
+
+    assert len(searched["items"]) == 1
+    assert all(item["source"] == "x" for page in (searched, listed) for item in page["items"])
+    assert len(listed["items"]) == 1
+    assert threaded["items"] == []
+    assert isinstance(fetched, str) and "in your read scope" in fetched
+
+
+def test_an_unknown_read_scope_is_refused(served: dict[str, Any]) -> None:
+    path = served["tokens_path"]
+    stored = TokenFile(path).read()
+    stored["reader"]["reads"] = "source:bogus"
+    TokenFile(path).save(stored)
+
+    with pytest.raises(ValueError, match="needs a read scope"):
+        TokenFile(path).load()
+    with pytest.raises(SystemExit):
+        main(["token-set", "reader", "--reads", "source:bogus", "--tokens", str(path)])
+
+
 def test_the_trusted_replica_rebuilds_itself_after_it_is_lost(tmp_path: Path) -> None:
     store = Store(tmp_path / "db.sqlite")
     store.append(

@@ -84,10 +84,10 @@ imladris=~/.local/share/imladris/src/.venv/bin/imladris
 tokens=~/.local/share/imladris/data/tokens.json
 $imladris token-set finrod --reads trusted \
   --writes finrod:me,finrod:finrod,finrod:other,chatgpt:me,chatgpt:other --tokens $tokens
-$imladris token-set x-collector --reads all --writes x:other --tokens $tokens
+$imladris token-set x-collector --reads source:x --writes x:other --tokens $tokens
 $imladris token-set brave --writes web:other --tokens $tokens
 $imladris token-set brave-vivobook --writes web:other --tokens $tokens
-$imladris token-set web-fetcher --reads all --writes web:other --tokens $tokens
+$imladris token-set web-fetcher --reads source:web --writes web:other --tokens $tokens
 ```
 
 Finrod reads what the owner saved with a second, read-only token:

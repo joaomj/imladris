@@ -16,8 +16,8 @@ from imladris.store import Store
 HOST = "127.0.0.1"
 
 
-# A running Imladris with four clients: finrod (read all and write), reader (read all),
-# trusted (read trusted rows only), and writer (write X posts only).
+# A running Imladris with five clients: finrod (read all and write), reader (read all),
+# trusted (read trusted rows only), collector (read X posts only), and writer (write X only).
 CLIENTS = [
     (
         "finrod",
@@ -26,6 +26,7 @@ CLIENTS = [
     ),
     ("reader", "read", ["--reads", "all"]),
     ("trusted", "read", ["--reads", "trusted"]),
+    ("collector", "read", ["--reads", "source:x"]),
     ("writer", "write", ["--writes", "x:other"]),
 ]
 

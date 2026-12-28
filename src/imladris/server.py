@@ -29,12 +29,12 @@ from .store import (
     MAX_LIST,
     MAX_SEARCH,
     MAX_THREAD,
-    READ_SCOPES,
     Item,
     ItemFilters,
     QueryError,
     Record,
     Store,
+    valid_read_scope,
 )
 
 log = logging.getLogger("imladris")
@@ -190,10 +190,11 @@ class TokenFile:
                 raise ValueError(
                     f"{self.path}: client {name!r} needs sha256 and access in {ACCESS}"
                 )
-            if "read" in access and entry.get("reads") not in READ_SCOPES:
+            if "read" in access and not valid_read_scope(entry.get("reads")):
                 raise ValueError(
-                    f"{self.path}: client {name!r} reads, so it needs reads in {READ_SCOPES};"
-                    f" set it with: imladris token-set {name} --reads all|trusted"
+                    f"{self.path}: client {name!r} reads, so it needs a read scope"
+                    " (all, trusted, or source:<source>);"
+                    f" set it with: imladris token-set {name} --reads all|trusted|source:x"
                 )
             if "write" in access and not _valid_writes(entry.get("writes")):
                 raise ValueError(
@@ -651,6 +652,11 @@ def _set_client(
     else:
         parser.error(f"no client named {args.client!r} in {args.tokens}")
     if args.reads:
+        if not valid_read_scope(args.reads):
+            parser.error(
+                "--reads must be all, trusted, or source:<source> such as source:x;"
+                f" got {args.reads!r}"
+            )
         entry["reads"] = args.reads
     if args.writes:
         try:
@@ -680,7 +686,9 @@ def main(argv: list[str] | None = None) -> None:
     add = commands.add_parser("token-add", help="Create a client token and print it once")
     add.add_argument("client")
     add.add_argument("--access", required=True, help="read, write, or read,write")
-    add.add_argument("--reads", choices=READ_SCOPES, help="With read access: all or trusted")
+    add.add_argument(
+        "--reads", help="With read access: all, trusted, or source:<source> such as source:x"
+    )
     add.add_argument("--writes", help="With write access: source:author pairs, such as x:other")
     add.add_argument("--tokens", type=Path, required=True)
 
@@ -688,7 +696,9 @@ def main(argv: list[str] | None = None) -> None:
         "token-set", help="Change a client's read scope or writes, keeping its token"
     )
     change.add_argument("client")
-    change.add_argument("--reads", choices=READ_SCOPES)
+    change.add_argument(
+        "--reads", help="all, trusted, or source:<source> such as source:x"
+    )
     change.add_argument("--writes", help="source:author pairs, such as x:other")
     change.add_argument("--tokens", type=Path, required=True)
 
