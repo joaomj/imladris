@@ -37,7 +37,8 @@ install -m 755 "$here/deploy/data-unlock" "$HOME/.local/bin/imladris-data-unlock
 install -m 755 "$here/deploy/pass-read" "$HOME/.local/bin/imladris-pass-read"
 units=$HOME/.config/systemd/user
 mkdir -p "$units"
-install -m 644 "$here/deploy/imladris-data.service" "$here/deploy/imladris.service" "$here/deploy/imladris-backup.service" \
+install -m 644 "$here/deploy/imladris-data.service" "$here/deploy/imladris.service" "$here/deploy/imladris-ensure.service" \
+  "$here/deploy/imladris-ensure.timer" "$here/deploy/imladris-backup.service" \
   "$here/deploy/imladris-backup.timer" "$here/deploy/imladris-backup-failed.service" "$units/"
 printf 'IMLADRIS_HOST=%s\nIMLADRIS_PORT=8765\n' "$(tailscale ip -4)" > "$ROOT/imladris.env"
 systemctl --user daemon-reload
@@ -56,6 +57,10 @@ if [[ ! -d $ROOT/data.crypt ]]; then
 fi
 
 systemctl --user enable -q imladris.service
+# If the data folder cannot mount at boot, the server's start fails on its
+# dependency and is never retried; the ensure timer keeps retrying the start
+# until the mount is available (a no-op while the server runs).
+systemctl --user enable -q --now imladris-ensure.timer
 systemctl --user restart imladris-data.service
 mountpoint -q "$ROOT/data" || { echo "The data folder did not mount; see journalctl --user -u imladris-data.service." >&2; exit 1; }
 

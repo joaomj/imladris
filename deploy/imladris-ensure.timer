@@ -1,0 +1,11 @@
+[Unit]
+Description=Retry starting Imladris every few minutes until it runs
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+# The first trigger after boot is enough when nothing is wrong; each later
+# trigger is a no-op while the server runs.
+
+[Install]
+WantedBy=timers.target

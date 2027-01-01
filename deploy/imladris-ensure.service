@@ -1,0 +1,11 @@
+[Unit]
+Description=Start Imladris if it is not running
+# imladris.service binds to imladris-data.service: when the encrypted data
+# folder cannot mount (for example the keyring is still locked at boot), the
+# server's start job fails on the dependency and systemd never retries it —
+# Restart=on-failure does not apply to a job that never started. This
+# oneshot retries the start; starting an active service is a no-op.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --user start imladris.service
