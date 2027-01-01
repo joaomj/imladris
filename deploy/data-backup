@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# imladris-backup.service runs this once a day. It copies the encrypted data folder to Cloud Storage while Imladris is
+# imladris-backup.service runs this once a day. It copies the encrypted data folder to R2 while Imladris is
 # stopped for a few seconds, so the SQLite files are consistent, then downloads the copy, mounts it read-only with the
 # passphrase from Proton Pass, and checks every database in it. Only encrypted files leave the server. Restoring needs
 # the copy and the passphrase: the copy holds gocryptfs.conf, the key the passphrase opens.
 set -euo pipefail
 
 ROOT=$HOME/.local/share/imladris
-BUCKET=${IMLADRIS_BACKUP_BUCKET:?Set IMLADRIS_BACKUP_BUCKET in ~/.local/share/imladris/backup.env to the gs:// bucket for backups.}
+BUCKET=${IMLADRIS_BACKUP_BUCKET:?Set IMLADRIS_BACKUP_BUCKET in ~/.local/share/imladris/backup.env to the r2: prefix for backups.}
+RCLONE_BIN=$(command -v rclone || echo "$HOME/.local/bin/rclone")
 
 mountpoint -q "$ROOT/data" || { echo "The data folder is not mounted; start imladris-data.service first." >&2; exit 1; }
 
@@ -38,8 +39,10 @@ if $restart; then
   restart=false
 fi
 
-gcloud storage cp --no-clobber "$work/$name" "$BUCKET/daily/$name" --quiet
-gcloud storage cp "$BUCKET/daily/$name" "$work/check.tar.gz" --quiet
+"$RCLONE_BIN" copyto --s3-no-check-bucket "$work/$name" "$BUCKET/daily/$name" --quiet
+"$RCLONE_BIN" copyto --s3-no-check-bucket "$BUCKET/daily/$name" "$work/check.tar.gz" --quiet
+# The bucket keeps 90 days of archives (the old bucket lifecycle rule).
+"$RCLONE_BIN" delete --s3-no-check-bucket "$BUCKET/daily/" --min-age 90d --quiet
 cmp -s "$work/$name" "$work/check.tar.gz" || { echo "The downloaded copy of $name differs from the upload." >&2; exit 1; }
 
 mkdir "$work/restore" "$work/plain"

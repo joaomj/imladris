@@ -56,15 +56,17 @@ The server needs `gocryptfs`, `pass-cli`, `systemd-creds`, `uv`, and
 ## Back up
 
 Each day at 04:45, `imladris-backup.timer` copies the encrypted data folder
-to `gs://<bucket>/daily/imladris-data-<time>.tar.gz` and checks that the copy
-opens. Imladris stops for the few seconds the copy takes. To turn it on, name
-the bucket, then run `deploy/setup` again:
+to `r2:<bucket>/imladris/daily/imladris-data-<time>.tar.gz` and checks
+that the copy opens. Imladris stops for the few seconds the copy takes. To
+turn it on, name the prefix, then run `deploy/setup` again:
 
 ```bash
-echo IMLADRIS_BACKUP_BUCKET=gs://<bucket> > ~/.local/share/imladris/backup.env
+echo IMLADRIS_BACKUP_BUCKET=r2:<bucket>/imladris > ~/.local/share/imladris/backup.env
 ```
 
-The server's `gcloud` login uploads. A failed backup sends a notice to
+Uploads use the `r2` rclone remote (S3 provider Cloudflare, with a
+bucket-scoped access key for the bucket). Each run deletes archives
+older than 90 days. A failed backup sends a notice to
 Finrod, which delivers it to Element.
 
 To restore, stop `imladris.service` and `imladris-data.service`, move
